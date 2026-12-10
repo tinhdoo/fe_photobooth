@@ -67,6 +67,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
         mobile_price: '',
         mobile_print_price: '',
         repeat: false, // true = lặp lại mỗi ngày vào đúng giờ, tới khi xóa
+        days: [1, 2, 3, 4, 5, 6, 0], // các thứ chạy khi lặp lại (Date.getDay: 0 = CN)
     });
     const [, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -223,6 +224,12 @@ const Settings = ({ forceLocalAdmin = false }) => {
             repeat: priceScheduleForm.repeat ? 'daily' : 'once',
             applied: false,
         };
+        // Chọn đủ 7 thứ = mọi ngày -> không lưu days (booth cũ hiểu như cũ).
+        if (priceScheduleForm.repeat && priceScheduleForm.days.length < 7) item.days = [...priceScheduleForm.days].sort();
+        if (priceScheduleForm.repeat && priceScheduleForm.days.length === 0) {
+            setMessage({ type: 'error', text: 'Chọn ít nhất một thứ.' });
+            return;
+        }
 
         const nextSchedule = [...getPriceSchedule(), item].sort((a, b) => String(a.run_at).localeCompare(String(b.run_at)));
         persistPriceSchedule(nextSchedule);
@@ -233,6 +240,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
             mobile_price: '',
             mobile_print_price: '',
             repeat: false,
+            days: [1, 2, 3, 4, 5, 6, 0],
         });
         setMessage({ type: 'success', text: 'Đã thêm lịch giá.' });
     };
@@ -758,6 +766,20 @@ const Settings = ({ forceLocalAdmin = false }) => {
         return { ...prev, layout_notes: JSON.stringify(o) };
     });
     const lich = getPriceSchedule();
+    const THU = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']];
+    // "Hằng ngày" / "Thứ 2–6" / "T7, CN" / "T2, T4, T6".
+    const tenNgayLap = (days) => {
+        const d = Array.isArray(days) && days.length ? days.map(Number) : null;
+        if (!d || d.length === 7) return 'Hằng ngày';
+        const key = [...d].sort().join(',');
+        if (key === '1,2,3,4,5') return 'Thứ 2–6';
+        if (key === '0,6') return 'Cuối tuần';
+        return THU.filter(([n]) => d.includes(n)).map(([, t]) => t).join(', ');
+    };
+    const doiThu = (n) => setPriceScheduleForm((prev) => ({
+        ...prev,
+        days: prev.days.includes(n) ? prev.days.filter((x) => x !== n) : [...prev.days, n],
+    }));
 
     return (
         <div className="animate-fadeIn">
@@ -842,7 +864,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
                                                     onChange={(e) => setPriceScheduleForm((prev) => ({ ...prev, repeat: e.target.checked }))}
                                                     className="h-4 w-4 accent-[#e63946]"
                                                 />
-                                                Lặp lại mỗi ngày
+                                                Lặp lại
                                             </label>
                                             <div className="flex gap-2">
                                                 <button type="button" onClick={() => setMoFormLich(false)} className="rounded-lg px-3 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100">Huỷ</button>
@@ -855,6 +877,34 @@ const Settings = ({ forceLocalAdmin = false }) => {
                                                 </button>
                                             </div>
                                         </div>
+                                        {priceScheduleForm.repeat && (
+                                            <div className="flex flex-wrap items-center gap-1">
+                                                {THU.map(([n, t]) => (
+                                                    <button
+                                                        key={n}
+                                                        type="button"
+                                                        onClick={() => doiThu(n)}
+                                                        className={`h-8 w-10 rounded-lg text-xs font-bold ${priceScheduleForm.days.includes(n) ? 'bg-[#e63946] text-white' : 'bg-gray-100 text-gray-400'}`}
+                                                    >
+                                                        {t}
+                                                    </button>
+                                                ))}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPriceScheduleForm((prev) => ({ ...prev, days: [1, 2, 3, 4, 5] }))}
+                                                    className="ml-1 rounded-lg px-2 py-1.5 text-xs font-bold text-[#e63946] hover:bg-[#e63946]/10"
+                                                >
+                                                    Thứ 2–6
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPriceScheduleForm((prev) => ({ ...prev, days: [1, 2, 3, 4, 5, 6, 0] }))}
+                                                    className="rounded-lg px-2 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100"
+                                                >
+                                                    Cả tuần
+                                                </button>
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                                 {lich.length === 0 ? (
@@ -865,7 +915,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
                                             <div key={item.id || index} className="flex items-center gap-3 px-3 py-2.5">
                                                 <div className="min-w-0 flex-1">
                                                     <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-[#1a1a2e]">
-                                                        {item.repeat === 'daily' ? `Hằng ngày ${gioLich(item)}` : gioLich(item)}
+                                                        {item.repeat === 'daily' ? `${tenNgayLap(item.days)} ${gioLich(item)}` : gioLich(item)}
                                                         {item.repeat === 'daily'
                                                             ? <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">Lặp lại</span>
                                                             : item.applied

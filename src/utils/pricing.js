@@ -2,6 +2,8 @@
 //
 // Mô hình lịch (kiểu "mốc kích hoạt"):
 //  - item.repeat === 'daily' : mỗi ngày tới ĐÚNG GIỜ của run_at -> đổi sang giá này, giữ tới mốc kế.
+//    item.days (tuỳ chọn) = các thứ được chạy, theo Date.getDay(): 0 = Chủ nhật, 1 = Thứ 2 ... 6 = Thứ 7.
+//    Không có days = mọi ngày. Ngày không có trong days thì mốc không kích hoạt -> giá của mốc trước giữ nguyên.
 //  - còn lại (once)          : chạy MỘT lần khi đã qua run_at.
 // Giá hiệu lực = giá của MỐC ĐÃ KÍCH HOẠT GẦN NHẤT (<= bây giờ). Mốc daily tự lặp qua nửa đêm.
 
@@ -34,7 +36,6 @@ export const getCurrentPricing = (configs) => {
         if (!Array.isArray(schedule) || schedule.length === 0) return base;
 
         const now = new Date();
-        const DAY_MS = 24 * 60 * 60 * 1000;
         let best = null; // { firedAt: Date, item }
         // Mốc admin đổi GIÁ GỐC (cloud tự đóng khi lưu giá gói / giá in thêm). Mốc 'một lần' đã chạy TRƯỚC
         // đó coi như đã dùng xong, nhường cho giá gốc mới. Không có mốc này, một mốc 'một lần' đã qua đè
@@ -49,10 +50,15 @@ export const getCurrentPricing = (configs) => {
             if (item.repeat === 'daily') {
                 const t = dailyTimeOf(item);
                 if (!t) continue;
-                const todayAt = new Date(now);
-                todayAt.setHours(t.h, t.m, 0, 0);
-                // Mốc gần nhất đã qua: hôm nay@T nếu đã tới, ngược lại hôm qua@T (giữ giá qua nửa đêm).
-                firedAt = todayAt <= now ? todayAt : new Date(todayAt.getTime() - DAY_MS);
+                const days = Array.isArray(item.days) && item.days.length ? item.days.map(Number) : null;
+                // Mốc gần nhất đã qua: lùi từ hôm nay@T về tối đa 7 ngày, lấy ngày đầu tiên đã tới giờ và đúng thứ
+                // (giữ giá qua nửa đêm và qua những ngày không chạy). setDate() thay vì trừ 24 h -> đúng cả khi đổi giờ.
+                for (let lui = 0; lui <= 7 && !firedAt; lui += 1) {
+                    const at = new Date(now);
+                    at.setDate(at.getDate() - lui);
+                    at.setHours(t.h, t.m, 0, 0);
+                    if (at <= now && (!days || days.includes(at.getDay()))) firedAt = at;
+                }
             } else if (item.run_at) {
                 const d = new Date(item.run_at);
                 if (isNaN(d) || d > now) continue; // một lần: chỉ tính khi đã qua
