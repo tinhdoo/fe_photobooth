@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Camera, CheckCircle2, Printer, Save, RefreshCw, Settings as SettingsIcon, Monitor, Wifi, XCircle, Banknote, Trash2, Plus, ChevronDown } from 'lucide-react';
+import { Camera, CheckCircle2, Printer, Save, RefreshCw, Settings as SettingsIcon, Monitor, Wifi, XCircle, Banknote, ChevronDown } from 'lucide-react';
 import DeviceManager from './DeviceManager';
+import GiaKhungGio from './GiaKhungGio';
 import { isLocalHost } from '../../utils/runtime';
 import { authHeader } from '../../utils/auth';
 import { LAYOUTS } from '../../data/layouts';
@@ -60,15 +61,6 @@ const Settings = ({ forceLocalAdmin = false }) => {
         id_photo_price: '',
         id_photo_print_price: '',
     });
-    const [priceScheduleForm, setPriceScheduleForm] = useState({
-        run_at: '',
-        price: '',
-        print_price: '',
-        mobile_price: '',
-        mobile_print_price: '',
-        repeat: false, // true = lặp lại mỗi ngày vào đúng giờ, tới khi xóa
-        days: [1, 2, 3, 4, 5, 6, 0], // các thứ chạy khi lặp lại (Date.getDay: 0 = CN)
-    });
     const [, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState(null);
@@ -76,7 +68,6 @@ const Settings = ({ forceLocalAdmin = false }) => {
     const [hardwareLoading, setHardwareLoading] = useState(false);
     const [testLoading, setTestLoading] = useState(null);
     const [cameraTestOk, setCameraTestOk] = useState(false);
-    const [moFormLich, setMoFormLich] = useState(false); // form thêm lịch đổi giá: chỉ mở khi bấm "Thêm lịch"
 
     useEffect(() => {
         fetchConfigs();
@@ -182,15 +173,6 @@ const Settings = ({ forceLocalAdmin = false }) => {
         }
     };
 
-    const getPriceSchedule = () => {
-        try {
-            const parsed = JSON.parse(configs.price_schedule || '[]');
-            return Array.isArray(parsed) ? parsed : [];
-        } catch {
-            return [];
-        }
-    };
-
     const setPriceSchedule = (schedule) => {
         setConfigs((prev) => ({ ...prev, price_schedule: JSON.stringify(schedule) }));
     };
@@ -205,51 +187,6 @@ const Settings = ({ forceLocalAdmin = false }) => {
             console.error('Lưu lịch giá thất bại:', error);
             setMessage({ type: 'error', text: loiLuuCauHinh(error, 'Lưu lịch giá thất bại, thử lại.') });
         }
-    };
-
-    const addPriceSchedule = () => {
-        if (!priceScheduleForm.run_at) {
-            setMessage({ type: 'error', text: 'Chọn thời gian áp dụng giá.' });
-            return;
-        }
-
-        const item = {
-            id: `${Date.now()}`,
-            run_at: priceScheduleForm.run_at,
-            price: priceScheduleForm.price || configs.price,
-            print_price: priceScheduleForm.print_price || configs.print_price,
-            mobile_price: priceScheduleForm.mobile_price || configs.mobile_price,
-            mobile_print_price: priceScheduleForm.mobile_print_price || configs.mobile_print_price,
-            // daily = lặp mỗi ngày vào đúng giờ của run_at (bỏ qua phần ngày); once = chạy 1 lần.
-            repeat: priceScheduleForm.repeat ? 'daily' : 'once',
-            applied: false,
-        };
-        // Chọn đủ 7 thứ = mọi ngày -> không lưu days (booth cũ hiểu như cũ).
-        if (priceScheduleForm.repeat && priceScheduleForm.days.length < 7) item.days = [...priceScheduleForm.days].sort();
-        if (priceScheduleForm.repeat && priceScheduleForm.days.length === 0) {
-            setMessage({ type: 'error', text: 'Chọn ít nhất một thứ.' });
-            return;
-        }
-
-        const nextSchedule = [...getPriceSchedule(), item].sort((a, b) => String(a.run_at).localeCompare(String(b.run_at)));
-        persistPriceSchedule(nextSchedule);
-        setPriceScheduleForm({
-            run_at: '',
-            price: '',
-            print_price: '',
-            mobile_price: '',
-            mobile_print_price: '',
-            repeat: false,
-            days: [1, 2, 3, 4, 5, 6, 0],
-        });
-        setMessage({ type: 'success', text: 'Đã thêm lịch giá.' });
-    };
-
-    // Xóa theo VỊ TRÍ (chắc chắn dù id thiếu/trùng) + lưu ngay
-    const removePriceSchedule = (index) => {
-        const next = getPriceSchedule().filter((_, i) => i !== index);
-        persistPriceSchedule(next);
-        setMessage({ type: 'success', text: 'Đã xóa lịch.' });
     };
 
     const fetchHardwareStatus = async () => {
@@ -752,11 +689,6 @@ const Settings = ({ forceLocalAdmin = false }) => {
             {noiDung}
         </section>
     );
-    const gioLich = (item) => (isNaN(new Date(item.run_at))
-        ? (item.run_at || '--')
-        : item.repeat === 'daily'
-            ? new Date(item.run_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-            : (() => { const d = new Date(item.run_at); const h = (n) => String(n).padStart(2, '0'); return `${h(d.getHours())}:${h(d.getMinutes())} · ${h(d.getDate())}/${h(d.getMonth() + 1)}`; })());
     const chinhAnhBat = String(configs.photo_edit_enabled) === 'true';
     const ghiChuBoCuc = docGhiChuBoCuc(configs.layout_notes);
     const doiGhiChu = (id, chu) => setConfigs((prev) => {
@@ -765,22 +697,6 @@ const Settings = ({ forceLocalAdmin = false }) => {
         else delete o[id];
         return { ...prev, layout_notes: JSON.stringify(o) };
     });
-    const lich = getPriceSchedule();
-    const THU = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']];
-    // "Hằng ngày" / "Thứ 2–6" / "T7, CN" / "T2, T4, T6".
-    const tenNgayLap = (days) => {
-        const d = Array.isArray(days) && days.length ? days.map(Number) : null;
-        if (!d || d.length === 7) return 'Hằng ngày';
-        const key = [...d].sort().join(',');
-        if (key === '1,2,3,4,5') return 'Thứ 2–6';
-        if (key === '0,6') return 'Cuối tuần';
-        return THU.filter(([n]) => d.includes(n)).map(([, t]) => t).join(', ');
-    };
-    const doiThu = (n) => setPriceScheduleForm((prev) => ({
-        ...prev,
-        days: prev.days.includes(n) ? prev.days.filter((x) => x !== n) : [...prev.days, n],
-    }));
-
     return (
         <div className="animate-fadeIn">
             <div className="mb-4 flex items-center justify-between gap-3 lg:mb-6">
@@ -833,121 +749,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
                             </div>
                         ))}
 
-                        {khoi('Hẹn giờ đổi giá', (
-                            <div className="space-y-2">
-                                {moFormLich && (
-                                    <div className="space-y-2 rounded-xl border border-[#e63946]/20 bg-[#e63946]/[0.03] p-3">
-                                        <input
-                                            type="datetime-local"
-                                            value={priceScheduleForm.run_at}
-                                            onChange={(e) => setPriceScheduleForm((prev) => ({ ...prev, run_at: e.target.value }))}
-                                            className={oNhap}
-                                        />
-                                        <div className="grid grid-cols-2 gap-2">
-                                            {[['price', `Giá chụp (${configs.price})`], ['print_price', `In thêm (${configs.print_price})`]].map(([key, nhan]) => (
-                                                <input
-                                                    key={key}
-                                                    type="number"
-                                                    inputMode="numeric"
-                                                    placeholder={nhan}
-                                                    value={priceScheduleForm[key]}
-                                                    onChange={(e) => setPriceScheduleForm((prev) => ({ ...prev, [key]: e.target.value }))}
-                                                    className={oNhap}
-                                                />
-                                            ))}
-                                        </div>
-                                        <div className="flex items-center justify-between gap-2">
-                                            <label className="flex cursor-pointer select-none items-center gap-2 text-xs font-semibold text-gray-700">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={!!priceScheduleForm.repeat}
-                                                    onChange={(e) => setPriceScheduleForm((prev) => ({ ...prev, repeat: e.target.checked }))}
-                                                    className="h-4 w-4 accent-[#e63946]"
-                                                />
-                                                Lặp lại
-                                            </label>
-                                            <div className="flex gap-2">
-                                                <button type="button" onClick={() => setMoFormLich(false)} className="rounded-lg px-3 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100">Huỷ</button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => { if (priceScheduleForm.run_at) setMoFormLich(false); addPriceSchedule(); }}
-                                                    className="rounded-lg bg-[#e63946] px-4 py-1.5 text-xs font-bold text-white active:scale-95"
-                                                >
-                                                    Thêm
-                                                </button>
-                                            </div>
-                                        </div>
-                                        {priceScheduleForm.repeat && (
-                                            <div className="flex flex-wrap items-center gap-1">
-                                                {THU.map(([n, t]) => (
-                                                    <button
-                                                        key={n}
-                                                        type="button"
-                                                        onClick={() => doiThu(n)}
-                                                        className={`h-8 w-10 rounded-lg text-xs font-bold ${priceScheduleForm.days.includes(n) ? 'bg-[#e63946] text-white' : 'bg-gray-100 text-gray-400'}`}
-                                                    >
-                                                        {t}
-                                                    </button>
-                                                ))}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setPriceScheduleForm((prev) => ({ ...prev, days: [1, 2, 3, 4, 5] }))}
-                                                    className="ml-1 rounded-lg px-2 py-1.5 text-xs font-bold text-[#e63946] hover:bg-[#e63946]/10"
-                                                >
-                                                    Thứ 2–6
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setPriceScheduleForm((prev) => ({ ...prev, days: [1, 2, 3, 4, 5, 6, 0] }))}
-                                                    className="rounded-lg px-2 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100"
-                                                >
-                                                    Cả tuần
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                                {lich.length === 0 ? (
-                                    !moFormLich && <p className="rounded-xl bg-gray-50 px-3 py-2.5 text-sm text-gray-400">Chưa có lịch.</p>
-                                ) : (
-                                    <div className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-100">
-                                        {lich.map((item, index) => (
-                                            <div key={item.id || index} className="flex items-center gap-3 px-3 py-2.5">
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-[#1a1a2e]">
-                                                        {item.repeat === 'daily' ? `${tenNgayLap(item.days)} ${gioLich(item)}` : gioLich(item)}
-                                                        {item.repeat === 'daily'
-                                                            ? <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">Lặp lại</span>
-                                                            : item.applied
-                                                                ? <span className="rounded-full bg-green-100 px-2 py-0.5 text-[10px] font-bold text-green-700">Đã áp dụng</span>
-                                                                : <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">Đang chờ</span>}
-                                                    </div>
-                                                    <div className="mt-0.5 text-xs text-gray-500">
-                                                        Chụp {Number(item.price || 0).toLocaleString('vi-VN')}đ · In {Number(item.print_price || 0).toLocaleString('vi-VN')}đ
-                                                    </div>
-                                                </div>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => removePriceSchedule(index)}
-                                                    aria-label="Xoá lịch"
-                                                    className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-gray-400 transition-all hover:bg-red-50 hover:text-red-600 active:scale-95"
-                                                >
-                                                    <Trash2 size={16} />
-                                                </button>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        ), !moFormLich && (
-                            <button
-                                type="button"
-                                onClick={() => setMoFormLich(true)}
-                                className="flex shrink-0 items-center gap-1 rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-bold text-[#e63946] transition-all hover:border-[#e63946]/40 active:scale-95"
-                            >
-                                <Plus size={14} /> Thêm lịch
-                            </button>
-                        ))}
+                        <GiaKhungGio configs={configs} luu={persistPriceSchedule} bao={(text) => setMessage({ type: 'success', text })} />
                     </div>
 
                     {khoi('Thời gian (giây)', (

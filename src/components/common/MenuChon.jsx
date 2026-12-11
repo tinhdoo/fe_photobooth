@@ -31,6 +31,13 @@ const MenuChon = ({ value, options, onChange, nutClassName, canPhai = false, ron
         });
     }, [mo, options.length, rongMenu, canPhai]);
 
+    // Danh sách dài (vd giờ 00:00–23:30): mở ra là thấy ngay mục đang chọn, không phải cuộn tìm.
+    useLayoutEffect(() => {
+        const menu = menuRef.current;
+        const on = menu?.querySelector('[aria-selected="true"]');
+        if (on && menu.scrollHeight > menu.clientHeight) menu.scrollTop = on.offsetTop - (menu.clientHeight - on.offsetHeight) / 2;
+    }, [viTri]);
+
     useEffect(() => {
         if (!mo) return undefined;
         const ngoai = (e) => {
