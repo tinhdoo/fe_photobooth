@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { LAYOUTS } from '../../data/layouts';
@@ -15,6 +15,13 @@ const LayoutSelection = () => {
     const { nextStep, prevStep, sessionData, updateSessionData, configs } = useWorkflow();
     const isUploadFlow = sessionData.source === 'upload';
     
+    // Giá theo khung giờ: màn đứng yên qua mốc giờ (14:00, 17:00...) vẫn đổi giá hiển thị nhờ nhịp 30 s. Khách chọn gói
+    // là CHỐT giá cho cả lượt (sessionData.giaLuot) -> Chọn số lượng / In thêm không nhảy giá giữa chừng.
+    const [, setNhip] = useState(0);
+    useEffect(() => {
+        const t = setInterval(() => setNhip((n) => n + 1), 30000);
+        return () => clearInterval(t);
+    }, []);
     const pricing = getCurrentPricing(configs);
     const layoutPrice = isUploadFlow ? pricing.mobile_price : pricing.price;
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
@@ -24,6 +31,7 @@ const LayoutSelection = () => {
     const handleSelect = (layout) => {
         updateSessionData('layout', layout);
         updateSessionData('printPrice', layoutPrice);
+        updateSessionData('giaLuot', pricing);
         nextStep();
     };
 

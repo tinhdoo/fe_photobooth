@@ -33,7 +33,7 @@ const Result = () => {
     const [inThem, setInThem] = useState(null);
     const [daInThem, setDaInThem] = useState(null); // số tờ vừa in thêm -> báo trên màn QR
     const coInThem = !isEventMode && sessionData.paymentStatus === 'completed' && !!sessionData.printedSessionId;
-    const luaChon = luaChonInThem(configs, sessionData.layout, sessionData.source === 'upload');
+    const luaChon = luaChonInThem(configs, sessionData.layout, sessionData.source === 'upload', sessionData.giaLuot);
     const [chon, setChon] = useState(0);
     // Tích điểm thẻ mèo: lượt đã trả tiền (không phải Sự kiện), đã lưu cloud, không trả bằng voucher tích điểm.
     const coTichDiem = String(configs?.tich_diem_bat) === 'true' && !isEventMode

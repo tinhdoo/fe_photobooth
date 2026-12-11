@@ -14,8 +14,9 @@ const kieuIn = (layout) => layout?.printMode || (layout?.type === 'strip' ? 'dou
  * Các lựa chọn in thêm, cùng đơn vị với màn Chọn số lượng: dải đôi tính theo tấm (2 tấm / tờ), còn lại theo tờ.
  * Giá = "Giá bản in thêm" × số tờ (ảnh thẻ: "In thêm ảnh thẻ" nếu có), không tính lại giá gói.
  */
-export function luaChonInThem(configs, layout, laTaiLen) {
-    const gia = getCurrentPricing(configs);
+export function luaChonInThem(configs, layout, laTaiLen, giaLuot = null) {
+    // giaLuot = giá đã chốt đầu lượt: lượt bắt đầu trong khung giờ vàng thì in thêm cũng theo giá đó.
+    const gia = giaLuot || getCurrentPricing(configs);
     const giaThe = layout?.idPhoto ? parseInt(configs?.id_photo_print_price, 10) || 0 : 0;
     const moiTo = laTaiLen ? gia.mobile_print_price : giaThe || gia.print_price;
     const dai = laDaiDoi(kieuIn(layout));

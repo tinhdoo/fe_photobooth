@@ -8,7 +8,9 @@ const PrintQuantity = () => {
     const layout = sessionData.layout || {};
     const isUploadFlow = sessionData.source === 'upload';
 
-    const pricing = getCurrentPricing(configs);
+    // Giá đã chốt lúc chọn gói (LayoutSelection). Luồng không qua màn đó (ảnh thẻ) thì chốt lúc vào màn này. Tính lại
+    // mỗi lần render thì khách đứng ở đây qua mốc khung giờ sẽ thấy giá nhảy giữa hai lần bấm.
+    const [pricing] = useState(() => sessionData.giaLuot || getCurrentPricing(configs));
     // Ảnh thẻ có giá riêng (Cài đặt > Ảnh thẻ); ô để trống / 0 thì theo giá photobooth hiện hành.
     const giaThe = layout.idPhoto ? parseInt(configs?.id_photo_price, 10) || 0 : 0;
     const themThe = layout.idPhoto ? parseInt(configs?.id_photo_print_price, 10) || 0 : 0;
@@ -23,6 +25,7 @@ const PrintQuantity = () => {
     const [selectedOption, setSelectedOption] = useState(options[0]);
 
     const handleConfirm = () => {
+        if (!sessionData.giaLuot) updateSessionData('giaLuot', pricing);
         updateSessionData('printQuantity', selectedOption.qty);
         updateSessionData('printPrice', selectedOption.price);
         nextStep();
