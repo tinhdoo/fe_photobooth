@@ -461,6 +461,8 @@ export const WorkflowProvider = ({ children }) => {
                 console.warn("Could not fetch system device_id, using fallback", error);
             }
 
+            // Số giấy còn lại do backend booth trả trong nhịp tim (>= 0.0.39) -> gửi kèm nhịp tim cloud cho trang Doanh thu.
+            let giayCon = null;
             try {
                 // Initial registration / sync on the local backend.
                 const res = await fetch(apiPath('/api/devices/heartbeat'), {
@@ -472,6 +474,7 @@ export const WorkflowProvider = ({ children }) => {
                 if (res.ok) {
                     const data = await res.json();
                     if (!CLOUD_API_URL) applyDeviceMode(data.mode, true);
+                    if (Number.isInteger(data.paper_remaining)) giayCon = data.paper_remaining;
                 }
             } catch (error) {
                 console.error("Device sync failed:", error);
@@ -483,7 +486,10 @@ export const WorkflowProvider = ({ children }) => {
                     const cloudRes = await fetch(`${CLOUD_API_URL}/api/devices`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ action: 'heartbeat', deviceId: activeDeviceId, name: deviceName, machine })
+                        body: JSON.stringify({
+                            action: 'heartbeat', deviceId: activeDeviceId, name: deviceName, machine,
+                            ...(giayCon !== null ? { paper_remaining: giayCon } : {}),
+                        })
                     });
                     if (cloudRes.ok) {
                         const data = await cloudRes.json();

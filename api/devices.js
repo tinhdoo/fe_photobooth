@@ -217,6 +217,22 @@ export default async function handler(req, res) {
                     console.warn('booth_machines update failed:', mErr?.message || mErr);
                 }
             }
+            // SỐ GIẤY CÒN LẠI theo nhịp tim (booth >= 0.0.39 gửi paper_remaining mỗi phút, lấy từ số backend đã đọc
+            // sẵn). Trước đây chỉ có báo cáo lúc bật máy -> trang Doanh thu hiện số buổi sáng cả ngày, hay '--'.
+            // Mỗi máy MỘT dòng riêng (key 'paper:<device_id>'), không ghi chung JSON booth_reports: 3 booth đọc-sửa-ghi
+            // cùng một JSON mỗi phút thì giẫm lên nhau, mất báo cáo tiền mặt của máy khác.
+            const paper = req.body?.paper_remaining;
+            if (Number.isInteger(paper) && paper >= 0 && paper <= 100000) {
+                try {
+                    const { error: pErr } = await supabase.from('app_configs').upsert(
+                        { key: `paper:${deviceId.slice(0, 120)}`, config: { con_lai: paper, luc: now }, updated_at: now },
+                        { onConflict: 'key' }
+                    );
+                    if (pErr) console.warn('paper update failed:', pErr.message);
+                } catch (e) {
+                    console.warn('paper update failed:', e?.message || e);
+                }
+            }
             const payload = {
                 device_id: deviceId,
                 last_active: now,
@@ -359,11 +375,18 @@ export default async function handler(req, res) {
             ? mRow.config : {};
         let features = {};
         try { features = await readFeatures(supabase); } catch (fErr) { console.warn('device_features read failed:', fErr?.message || fErr); }
+        // Số giấy theo nhịp tim (dòng 'paper:<device_id>'), mới hơn số trong báo cáo lúc bật máy.
+        const giay = {};
+        try {
+            const { data: pRows } = await supabase.from('app_configs').select('key, config').like('key', 'paper:%');
+            (pRows || []).forEach((r) => { giay[r.key.slice(6)] = r.config; });
+        } catch (pErr) { console.warn('paper read failed:', pErr?.message || pErr); }
         const list = (Array.isArray(data) ? data : []).map((d) => ({
             ...d,
             id_photo: idPhotoOf(features, d.device_id),
             remote_dt: remoteOf(features, d.device_id),
             report: reports[d.device_id] || null,
+            giay: giay[d.device_id] || null,
             machines: machinesAll[d.device_id] || null,
         }));
 

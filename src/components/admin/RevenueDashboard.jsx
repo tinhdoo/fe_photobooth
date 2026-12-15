@@ -186,6 +186,16 @@ const RevenueDashboard = () => {
     };
 
     const boothReport = (id) => devicesMap.get(id)?.report || null;
+    // Số giấy: ưu tiên số theo nhịp tim (booth >= 0.0.39, cập nhật mỗi phút), không có thì số lúc bật máy.
+    const giayCon = (id) => {
+        const d = devicesMap.get(id);
+        if (Number.isInteger(d?.giay?.con_lai)) {
+            const luc = new Date(d.giay.luc);
+            return `${d.giay.con_lai} tấm (${luc.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}${luc.toDateString() === new Date().toDateString() ? '' : ` ${luc.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })}`})`;
+        }
+        const p = d?.report?.paper_remaining;
+        return p != null ? `${p} tấm` : '--';
+    };
     // Danh sách MÁY (hostname) đã gửi nhịp tim với device_id này, mới nhất trước. >= 2 máy = hai máy
     // đang dùng chung một mã -> doanh thu của chúng bị gộp, phải tách (đổi device_id.txt ở một máy).
     const boothMachines = (id) => {
@@ -897,10 +907,10 @@ const RevenueDashboard = () => {
                                                 ))}
                                             </div>
                                         )}
-                                        {boothReport(b.device_id) && (
+                                        {(boothReport(b.device_id) || devicesMap.get(b.device_id)?.giay) && (
                                             <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-gray-100 pt-2.5 text-[11px] font-bold text-gray-500">
-                                                <span>🧻 Giấy còn: <span className="text-[#1a1a2e]">{boothReport(b.device_id).paper_remaining != null ? `${boothReport(b.device_id).paper_remaining} tấm` : '--'}</span></span>
-                                                <span>💵 Tiền mặt {boothReport(b.device_id).business_date || 'hôm qua'}: <span className="text-[#1a1a2e]">{formatCurrency(boothReport(b.device_id).cash_total)}</span> ({boothReport(b.device_id).cash_count} lần)</span>
+                                                <span>🧻 Giấy còn: <span className="text-[#1a1a2e]">{giayCon(b.device_id)}</span></span>
+                                                {boothReport(b.device_id) && <span>💵 Tiền mặt {boothReport(b.device_id).business_date || 'hôm qua'}: <span className="text-[#1a1a2e]">{formatCurrency(boothReport(b.device_id).cash_total)}</span> ({boothReport(b.device_id).cash_count} lần)</span>}
                                             </div>
                                         )}
                                     </div>
