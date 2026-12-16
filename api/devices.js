@@ -138,6 +138,24 @@ async function tongHopDoMuot(supabase, ngayRaw) {
 
 // Lúc booth ĐỌC số giấy (booth >= 0.0.39 gửi paper_luc). Số giấy có thể là số đọc từ 10 phút trước; đóng dấu lúc nhận
 // nhịp tim thì trang Doanh thu hiện số cũ như số mới. Giờ lạ (sai định dạng, tương lai, quá 1 ngày) -> lúc nhận.
+// Báo cáo booth gửi không đăng nhập -> chỉ nhận đúng kiểu (số nguyên trong khoảng, ngày YYYY-MM-DD). Trước đây lưu nguyên
+// giá trị gửi lên (object / chuỗi dài tuỳ ý) vào app_configs rồi hiện ở trang Thiết bị.
+const soNguyenTrong = (v, max) => {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && n <= max ? n : null;
+};
+function lamSachBaoCao(body, now) {
+    const ngay = String(body?.business_date || '');
+    return {
+        paper_remaining: soNguyenTrong(body?.paper_remaining, 100000),
+        cash_total: soNguyenTrong(body?.cash_total, 1e10) ?? 0,
+        cash_count: soNguyenTrong(body?.cash_count, 1e6) ?? 0,
+        business_date: /^\d{4}-\d{2}-\d{2}$/.test(ngay) ? ngay : null,
+        reported_at: now,
+    };
+}
+
 const lucDocGiay = (luc, now) => {
     if (typeof luc !== 'string' || luc.length > 40) return now;
     const t = Date.parse(luc);
@@ -161,17 +179,14 @@ export default async function handler(req, res) {
             if (action === 'report') {
                 const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
                 if (!deviceId) return json(res, 400, { error: 'Missing device_id' });
+                // Chỉ máy đã có trong danh sách thiết bị (đã gửi nhịp tim): không cho tạo dòng 'report:<id>' tuỳ ý.
+                const { data: daCo } = await supabase.from('devices').select('device_id').eq('device_id', deviceId).maybeSingle();
+                if (!daCo) return json(res, 404, { error: 'Unknown device' });
                 const now = new Date().toISOString();
                 const { error: rErr } = await supabase.from('app_configs').upsert(
                     {
                         key: `report:${deviceId.slice(0, 120)}`,
-                        config: {
-                            paper_remaining: (req.body?.paper_remaining ?? null),
-                            cash_total: Number(req.body?.cash_total || 0),
-                            cash_count: Number(req.body?.cash_count || 0),
-                            business_date: req.body?.business_date || null,
-                            reported_at: now,
-                        },
+                        config: lamSachBaoCao(req.body, now),
                         updated_at: now,
                     },
                     { onConflict: 'key' }
