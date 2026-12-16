@@ -10,10 +10,19 @@ const PrintQuantity = () => {
 
     // Giá đã chốt lúc chọn gói (LayoutSelection). Luồng không qua màn đó (ảnh thẻ) thì chốt lúc vào màn này. Tính lại
     // mỗi lần render thì khách đứng ở đây qua mốc khung giờ sẽ thấy giá nhảy giữa hai lần bấm.
-    const [pricing] = useState(() => sessionData.giaLuot || getCurrentPricing(configs));
-    // Ảnh thẻ có giá riêng (Cài đặt > Ảnh thẻ); ô để trống / 0 thì theo giá photobooth hiện hành.
-    const giaThe = layout.idPhoto ? parseInt(configs?.id_photo_price, 10) || 0 : 0;
-    const themThe = layout.idPhoto ? parseInt(configs?.id_photo_print_price, 10) || 0 : 0;
+    // Ảnh thẻ có giá riêng (Cài đặt > Ảnh thẻ); ô để trống / 0 thì theo giá photobooth hiện hành. Chốt luôn vào giaLuot:
+    // admin sửa giá ảnh thẻ (đồng bộ realtime) lúc khách đang ở màn này / màn In thêm thì không nhảy giá.
+    const [pricing] = useState(() => {
+        const g = sessionData.giaLuot || getCurrentPricing(configs);
+        if (g.id_photo_price !== undefined) return g;
+        return {
+            ...g,
+            id_photo_price: parseInt(configs?.id_photo_price, 10) || 0,
+            id_photo_print_price: parseInt(configs?.id_photo_print_price, 10) || 0,
+        };
+    });
+    const giaThe = layout.idPhoto ? pricing.id_photo_price || 0 : 0;
+    const themThe = layout.idPhoto ? pricing.id_photo_print_price || 0 : 0;
     const basePrice = isUploadFlow ? pricing.mobile_price : giaThe || pricing.price;
     const increment = isUploadFlow ? pricing.mobile_print_price : themThe || pricing.print_price;
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
@@ -25,7 +34,7 @@ const PrintQuantity = () => {
     const [selectedOption, setSelectedOption] = useState(options[0]);
 
     const handleConfirm = () => {
-        if (!sessionData.giaLuot) updateSessionData('giaLuot', pricing);
+        if (!sessionData.giaLuot || sessionData.giaLuot.id_photo_price === undefined) updateSessionData('giaLuot', pricing);
         updateSessionData('printQuantity', selectedOption.qty);
         updateSessionData('printPrice', selectedOption.price);
         nextStep();

@@ -73,6 +73,17 @@ function pickSepayCode(row, meta = normalizeMeta(row?.meta_data)) {
         || null;
 }
 
+function tienThuaCua(session, meta, paymentMethod) {
+    const ghi = toNumber(meta.tien_thua);
+    if (ghi > 0) return ghi;
+    const m = String(paymentMethod || '').toLowerCase();
+    const coQr = m.includes('qr') || m.includes('sepay');
+    const qr = toNumber(meta.qr_paid);
+    if (coQr && !qr) return 0; // không biết chuyển khoản thực nhận bao nhiêu
+    const thu = toNumber(meta.cash_inserted) + qr + toNumber(meta.payment_code_applied || meta.paymentCodeApplied);
+    return Math.max(0, thu - toNumber(session.amount));
+}
+
 function normalizeSessionTransaction(session, source = 'session') {
     const meta = normalizeMeta(session.meta_data);
     const paymentMethod = session.payment_method || meta.payment_method || 'cash';
@@ -94,6 +105,9 @@ function normalizeSessionTransaction(session, source = 'session') {
         // Tiền mặt máy đếm được cho lượt -> trang Doanh thu tách phần tiền mặt của lượt trả kết hợp
         // (tiền mặt + QR, từ booth 0.0.23).
         cash_inserted: toNumber(meta.cash_inserted),
+        // Khách trả THỪA (máy không thối / chuyển khoản dư): booth >= 0.0.39 gửi tien_thua; lượt cũ suy từ số máy đếm +
+        // chuyển khoản thực nhận (qr_paid) khi có đủ dữ liệu.
+        tien_thua: tienThuaCua(session, meta, paymentMethod),
         sepay_order_code: sepayCode,
         // Mọi đơn QR của lượt (hiếm khi > 1) -> mergeTransactions ghép đủ, không tính đơn nào thành giao dịch riêng.
         sepay_order_codes: Array.isArray(meta.sepay_order_codes) ? meta.sepay_order_codes.map(String) : [],
@@ -297,7 +311,7 @@ const META_KEYS = [
     'payment_method', 'payment_code', 'paymentCode', 'code', 'voucher_code', 'voucherCode',
     'sepay_order_code', 'sepayOrderCode', 'sepay_code', 'sepay_order_codes',
     'payment_code_value', 'paymentCodeValue', 'payment_code_applied', 'paymentCodeApplied',
-    'cash_inserted', 'device_id', 'loai',
+    'cash_inserted', 'device_id', 'loai', 'qr_paid', 'tien_thua',
 ];
 // `->` (không phải `->>`) giữ nguyên kiểu JSON: số vẫn là số, mảng vẫn là mảng.
 const SESSION_SELECT = ['id', 'uuid', 'payment_method', 'amount', 'status', 'created_at',
@@ -435,6 +449,9 @@ async function clearBoothReports(supabase) {
         }, { onConflict: 'key' });
 
     if (error && !isMissingTable(error)) throw error;
+    // Báo cáo mỗi máy một dòng (api/devices.js action 'report').
+    const { error: rErr } = await supabase.from('app_configs').delete().like('key', 'report:%');
+    if (rErr && !isMissingTable(rErr)) throw rErr;
 }
 
 async function hideBooth(supabase, deviceId) {

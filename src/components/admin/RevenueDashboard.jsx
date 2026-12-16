@@ -478,6 +478,15 @@ const RevenueDashboard = () => {
         });
         return { total, count, today, todayCount };
     }, [stats.transactions]);
+    // Khách trả THỪA (máy không thối tiền, chuyển khoản dư): không tính vào doanh thu nhưng có trong két / tài khoản.
+    const tienThuaStats = useMemo(() => {
+        let total = 0, count = 0;
+        (stats.transactions || []).forEach((tx) => {
+            const t = Number(tx.tien_thua) || 0;
+            if (t > 0) { total += t; count += 1; }
+        });
+        return { total, count };
+    }, [stats.transactions]);
 
     // Build chart data: group transactions by day for bar chart
     const chartData = useMemo(() => {
@@ -654,6 +663,7 @@ const RevenueDashboard = () => {
                         { label: 'Tháng này', value: periodStats.month, icon: <TrendingUp size={15} />, mau: 'bg-purple-50 text-purple-600' },
                         { label: 'Tổng thu', value: realTotalRevenue, icon: <DollarSign size={15} />, mau: 'bg-amber-50 text-amber-600' },
                         { label: 'Voucher', note: `${voucherStats.count} lượt`, value: voucherStats.total, icon: <Hash size={15} />, mau: 'bg-orange-50 text-orange-600', phu: true },
+                        ...(tienThuaStats.total > 0 ? [{ label: 'Khách trả thừa', note: `${tienThuaStats.count} lượt, ngoài doanh thu`, value: tienThuaStats.total, icon: <Banknote size={15} />, mau: 'bg-rose-50 text-rose-600', phu: true }] : []),
                     ].map((item) => (
                         <div key={item.label} className="flex items-center gap-3 py-3">
                             <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${item.mau}`}>{item.icon}</span>

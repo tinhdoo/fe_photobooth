@@ -17,7 +17,10 @@ const kieuIn = (layout) => layout?.printMode || (layout?.type === 'strip' ? 'dou
 export function luaChonInThem(configs, layout, laTaiLen, giaLuot = null) {
     // giaLuot = giá đã chốt đầu lượt: lượt bắt đầu trong khung giờ vàng thì in thêm cũng theo giá đó.
     const gia = giaLuot || getCurrentPricing(configs);
-    const giaThe = layout?.idPhoto ? parseInt(configs?.id_photo_print_price, 10) || 0 : 0;
+    // Giá in thêm ảnh thẻ đã chốt đầu lượt (PrintQuantity); lượt cũ chưa có thì đọc cài đặt hiện hành.
+    const giaThe = layout?.idPhoto
+        ? (giaLuot?.id_photo_print_price !== undefined ? giaLuot.id_photo_print_price : parseInt(configs?.id_photo_print_price, 10) || 0)
+        : 0;
     const moiTo = laTaiLen ? gia.mobile_print_price : giaThe || gia.print_price;
     const dai = laDaiDoi(kieuIn(layout));
     return [1, 2, 3, 4, 5].map((soTo) => ({ soLuong: dai ? soTo * 2 : soTo, soTo, soTien: moiTo * soTo }));
@@ -118,6 +121,7 @@ export async function ghiLuotInThem({ maLan, maAlbum, sessionData, thanhToan, lu
                 sepay_order_code: thanhToan.sepay_order_code,
                 sepay_order_codes: thanhToan.sepay_order_codes,
                 qr_paid: thanhToan.qr_paid,
+                tien_thua: thanhToan.tien_thua,
             },
         },
     };

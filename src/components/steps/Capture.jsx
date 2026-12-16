@@ -43,11 +43,20 @@ const releaseReplacedPhoto = (oldPhoto, newPhotos) => {
 };
 
 const Capture = () => {
-    const { nextStep, sessionData, updateSessionData, timeLeft, isSessionActive, timedOut, configs } = useWorkflow();
+    const { nextStep, sessionData, updateSessionData, timeLeft, isSessionActive, timedOut, configs, themGioChang } = useWorkflow();
+    // HẾT GIỜ chặng Chụp: trước đây sang bước NGAY, tấm đang chờ /capture (khách vừa tạo dáng) về muộn bị vứt; máy ảnh hỏng
+    // cả chặng (0 ảnh) thì khách đã trả tiền nhận tờ in khung trống. Giờ: lệnh chụp đang chạy thì chờ nó xong rồi mới đi;
+    // không có tấm nào thì đứng lại báo nhân viên (khongCoAnh) + nút thử chụp lại có thêm giờ.
+    const hetGioRef = useRef(false);
+    const daSangRef = useRef(false);
+    const dangGoiChupRef = useRef(false);
+    const soAnhRef = useRef(0);
+    const [khongCoAnh, setKhongCoAnh] = useState(false);
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
     const [countdown, setCountdown] = useState(null);
     // Initialize with existing photos if any (for retake feature)
     const [photosTaken, setPhotosTaken] = useState(sessionData.photos || []);
+    soAnhRef.current = Math.max(soAnhRef.current, (photosTaken || []).filter(Boolean).length);
     const [isShooting, setIsShooting] = useState(false);
     const [flash, setFlash] = useState(false);
     const [latestPhoto, setLatestPhoto] = useState(null);
@@ -236,6 +245,9 @@ const Capture = () => {
         // giữa 4 lần bấm máy. stopRecording() tự trả null khi không có recorder nên không cần
         // chặn thêm ở chỗ dừng.
         if (layout?.idPhoto) return;
+        // Đang quay rồi (vd. admin đổi "đếm ngược" giữa lúc đếm -> effect đếm ngược chạy lại đúng giây bắt đầu quay):
+        // tạo recorder thứ hai là mất tham chiếu cái cũ (quay mãi, rò bộ nhớ, timer vẽ Canon chồng nhau).
+        if (mediaRecorderRef.current?.state === 'recording') return;
         if (cameraMode === 'canon') { startCanonRecording(); return; }
         if (cameraMode !== 'webcam' || !stream) return;
         try {
@@ -323,20 +335,18 @@ const Capture = () => {
     useEffect(() => {
         if (timedOut) {
             console.log("Session Timeout in Capture Step - Force Proceed...");
-            // Stop any ongoing countdown/capture
+            hetGioRef.current = true;
             thoatChoBam();
-            setIsShooting(false);
             setCountdown(null);
-
-            // If we have at least one photo, we proceed to Review/Edit
-            // If NO photos, we might have to reset? Or just proceed (Review will fail or be empty).
-            // Let's proceed. Review step handles empty slots.
-            // But if 0 photos, Review step might be weird.
-            // User wants "auto choose ... in luon". Use what we have.
-
-            // We can't easily wait for "current" capture if it's mid-process.
-            // Just go next.
-            nextStep();
+            if (dangGoiChupRef.current) {
+                // Tấm đang chụp: scheduleAdvance / nhánh lỗi sẽ gọi hetGioSangBuoc khi lệnh xong. Chốt an toàn phòng lệnh
+                // treo quá cả trần phía kiosk (timeout máy ảnh + 10 s).
+                const tran = ((parseInt(configs.canon_capture_timeout, 10) || 30) + 15) * 1000;
+                advanceTimersRef.current.push(setTimeout(() => { if (mountedRef.current) hetGioSangBuoc(); }, tran));
+                return;
+            }
+            setIsShooting(false);
+            hetGioSangBuoc();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [timedOut]);
@@ -641,12 +651,16 @@ const Capture = () => {
     }, [trangThaiRemote, countdown, tuChupSau, photosTaken.length, TOTAL_PHOTOS]);
     useEffect(() => { guiRemote({ conLai: timeLeft }, { im: true }); }, [timeLeft]);
 
+    // Đếm về 0 chỉ chụp MỘT lần: countdown giữ 0 sau khi chụp, effect chạy lại vì configs.countdown đổi (đồng bộ cài
+    // đặt realtime) thì trước đây chụp thêm một tấm ngoài ý muốn.
+    const daChupLuotDemRef = useRef(false);
     useEffect(() => {
         if (countdown === null) return;
 
         const effectiveCountdown = getEffectiveCountdown();
 
         if (countdown > 0) {
+            daChupLuotDemRef.current = false;
             // Start recording motion photo when countdown reaches effectiveCountdown
             // (1 giây sau khi bắt đầu, tức là khi buffer 1s đã qua)
             if (countdown === effectiveCountdown) {
@@ -654,7 +668,8 @@ const Capture = () => {
             }
             const timer = setTimeout(() => setCountdown(countdown - 1), 1000);
             return () => clearTimeout(timer);
-        } else {
+        } else if (!daChupLuotDemRef.current) {
+            daChupLuotDemRef.current = true;
             takePhoto();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -665,9 +680,38 @@ const Capture = () => {
         advanceTimersRef.current = [];
     };
 
+    // Hết giờ: sang bước sau MỘT lần; chưa có tấm nào (máy ảnh hỏng cả chặng) thì đứng lại báo nhân viên.
+    const hetGioSangBuoc = (count = 0) => {
+        if (daSangRef.current) return;
+        advanceTimersRef.current.forEach((t) => clearTimeout(t));
+        advanceTimersRef.current = [];
+        const coAnh = Math.max(soAnhRef.current, count) > 0 || isRetakeMode;
+        if (!coAnh && cameraMode !== 'webcam') {
+            ghiLoi('het_gio_khong_anh', 'Hết giờ chụp mà chưa chụp được tấm nào');
+            setKhongCoAnh(true);
+            return;
+        }
+        daSangRef.current = true;
+        nextStep();
+    };
+    const thuChupLai = () => {
+        themGioChang?.();
+        hetGioRef.current = false;
+        setKhongCoAnh(false);
+        setCameraError(null);
+        advanceTimersRef.current.push(setTimeout(() => { if (mountedRef.current) batDauLuotRef.current(); }, 800));
+    };
+
     // Hẹn giờ chuyển ô kế (chưa đủ ảnh) hoặc sang bước sau (đủ ảnh) sau khi chụp xong. Dùng
     // advanceTimersRef để có thể HUỶ khi khách chạm chụp lại trong lúc chờ.
     const scheduleAdvance = (count) => {
+        if (hetGioRef.current) {
+            // Tấm về sau khi đã hết giờ: đã ghi vào phiên (applyCapture) -> sang bước luôn, không chụp tấm kế.
+            setFlash(false);
+            setIsShooting(false);
+            hetGioSangBuoc(count);
+            return;
+        }
         const t1 = setTimeout(() => {
             setFlash(false);
             setIsShooting(false);
@@ -711,13 +755,24 @@ const Capture = () => {
         }
         // Chụp mới: nối thêm vào cả nguồn lẫn ô (đang đồng bộ ở luồng chụp lần đầu)
         const appended = [...photosTaken, newItem];
+        soAnhRef.current = appended.filter(Boolean).length;
         setPhotosTaken(appended);
         updateSessionData('photos', appended);
         updateSessionData('capturedPhotos', appended);
         return appended.length;
     };
 
+    // Đánh dấu "lệnh chụp đang chạy" quanh toàn bộ một lần chụp (xem hết giờ ở trên).
     const takePhoto = async () => {
+        if (dangGoiChupRef.current) return;
+        dangGoiChupRef.current = true;
+        try {
+            await takePhotoMot();
+        } finally {
+            dangGoiChupRef.current = false;
+        }
+    };
+    const takePhotoMot = async () => {
         // Chặn gọi lại khi đang chụp dở (xem shootingRef): tránh 2 lệnh /capture song song.
         if (shootingRef.current) return;
         shootingRef.current = true;
@@ -817,7 +872,9 @@ const Capture = () => {
                 // TỰ PHỤC HỒI: thay vì đơ, đếm ngược lại để thử chụp tiếp (còn thiếu ảnh hoặc đang chụp lại
                 // từ Review). Lỗi hiện lặp lại (không kẹt cứng) để nhân viên biết mà xử lý. Đẩy timer vào
                 // advanceTimersRef để rời bước giữa lúc chờ vẫn huỷ được.
-                if (isRetakeMode || photosTaken.length < TOTAL_PHOTOS) {
+                if (hetGioRef.current) {
+                    hetGioSangBuoc(); // hết giờ trong lúc chờ tấm này: không thử lại nữa
+                } else if (isRetakeMode || photosTaken.length < TOTAL_PHOTOS) {
                     const rt = setTimeout(() => { if (mountedRef.current) batDauLuotRef.current(); }, 3500);
                     advanceTimersRef.current.push(rt);
                 }
@@ -880,6 +937,7 @@ const Capture = () => {
                 setCameraError(`Không tìm thấy ảnh sau ${timeout}s. Vui lòng thử lại.`);
                 // Reset error after 3s
                 setTimeout(() => setCameraError(null), 3000);
+                if (hetGioRef.current) hetGioSangBuoc();
             }
             return;
         }
@@ -940,6 +998,7 @@ const Capture = () => {
             console.error("Capture Failed", error);
             setIsShooting(false);
             setFlash(false);
+            if (hetGioRef.current) hetGioSangBuoc();
         }
     };
 
@@ -1058,6 +1117,21 @@ const Capture = () => {
                             onClick={() => bamChupRef.current()}
                             className="absolute inset-0 z-30 cursor-pointer bg-transparent"
                         />
+                    )}
+
+                    {khongCoAnh && (
+                        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-black/75 p-8 text-center text-white">
+                            <Camera size={56} className="text-red-300" />
+                            <p className="text-3xl font-bold">Máy ảnh gặp sự cố</p>
+                            <p className="text-xl">Chưa chụp được tấm nào. Vui lòng gọi nhân viên, lượt của bạn vẫn được giữ.</p>
+                            <button
+                                type="button"
+                                onClick={thuChupLai}
+                                className="mt-4 rounded-full bg-white px-10 py-4 text-xl font-bold text-[#7B5E43] shadow-lg active:scale-95"
+                            >
+                                Thử chụp lại
+                            </button>
+                        </div>
                     )}
 
                     {/* Countdown Overlay - Centered Thin Circle */}

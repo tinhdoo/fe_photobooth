@@ -7,6 +7,7 @@ import axios from 'axios';
 import { API_URL, CLOUD_API_URL } from '../config/api';
 import { getDeviceId } from '../utils/deviceId';
 import { chotDoMuot, daGuiDoMuot } from '../utils/doMuot';
+import { catLuotCho, xoaLuotCho } from '../utils/khoDoanhThu';
 
 const coSo = () => CLOUD_API_URL || API_URL;
 
@@ -35,17 +36,9 @@ async function taiLen(blob, ten) {
  * @returns {Promise<string>} url ảnh tờ in trên cloud
  */
 export async function luuLuotAnhThe({ to, anh, maLuot, sessionData, soTo }) {
-    const [toUp, anhUp] = await Promise.all([
-        thanhBlob(to).then((b) => taiLen(b, `idphoto_sheet_${Date.now()}.jpg`)),
-        anh ? thanhBlob(anh).then((b) => taiLen(b, `idphoto_${Date.now()}.jpg`)).catch(() => null) : null,
-    ]);
-
     const daTra = sessionData.paymentStatus === 'completed';
-    await axios.post(`${coSo()}/api/sessions`, {
+    const banGhi = {
         layout_id: sessionData.layout?.id || 'id_photo_mixed',
-        composite_url: toUp.url,
-        composite_public_id: toUp.public_id,
-        photos: anhUp ? [{ url: anhUp.url, public_id: anhUp.public_id, video_url: null, video_public_id: null, type: 'raw' }] : [],
         // Sự kiện (miễn phí) -> 0đ, 'event'; theo việc lượt ĐÃ TRẢ chứ không theo chế độ đang bật (xem Edit.jsx).
         payment_method: daTra ? (sessionData.paymentMethod || 'cash') : 'event',
         amount: daTra ? (sessionData.printPrice || 0) : 0,
@@ -63,9 +56,24 @@ export async function luuLuotAnhThe({ to, anh, maLuot, sessionData, soTo }) {
             sepay_order_code: sessionData.sepayOrderCode || null,
             sepay_order_codes: sessionData.sepayOrderCodes || undefined,
             qr_paid: sessionData.qrPaid || undefined,
-            do_muot: chotDoMuot(),
+            tien_thua: sessionData.tienThua || undefined,
         },
+    };
+    // Ảnh đã in: cất bản ghi doanh thu trước khi tải ảnh (xem utils/khoDoanhThu).
+    catLuotCho(maLuot, { ...banGhi, meta_data: { ...banGhi.meta_data, gui_bu: true } });
+    const [toUp, anhUp] = await Promise.all([
+        thanhBlob(to).then((b) => taiLen(b, `idphoto_sheet_${Date.now()}.jpg`)),
+        anh ? thanhBlob(anh).then((b) => taiLen(b, `idphoto_${Date.now()}.jpg`)).catch(() => null) : null,
+    ]);
+
+    await axios.post(`${coSo()}/api/sessions`, {
+        ...banGhi,
+        composite_url: toUp.url,
+        composite_public_id: toUp.public_id,
+        photos: anhUp ? [{ url: anhUp.url, public_id: anhUp.public_id, video_url: null, video_public_id: null, type: 'raw' }] : [],
+        meta_data: { ...banGhi.meta_data, do_muot: chotDoMuot() },
     }, { timeout: 20000 });
+    xoaLuotCho(maLuot);
     daGuiDoMuot();
 
     // Gắn mã thanh toán với lượt (admin biết mã dùng cho lượt nào). Lỗi mạng không chặn khách.

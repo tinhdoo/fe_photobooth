@@ -500,9 +500,17 @@ const IdPhotoStudio = () => {
     // Chốt an toàn: hết giờ mà vẫn còn ở màn này (xử lý treo, in lỗi, không ai bấm) -> về trang chủ.
     // In xong thì đã sang Kết quả, màn này unmount -> hẹn giờ huỷ. Deps chỉ cờ hết giờ: resetSession đổi tham
     // chiếu mỗi giây (xem Result.jsx).
+    // Đang gửi lệnh in / đang lưu lượt (dangInRef) thì KHÔNG về: trước đây hẹn giờ 3 phút tải lại trang giữa lúc in tự
+    // động bắt đầu muộn (tách nền chậm) -> ảnh in rồi mà lượt chưa lưu. Chờ thêm, kiểm lại mỗi 10 s. Lượt đã in mà lưu
+    // hỏng thì bản ghi doanh thu đã nằm trong kho gửi bù (utils/khoDoanhThu) trước khi về.
     useEffect(() => {
         if (!timedOut) return undefined;
-        const t = setTimeout(() => { resetSession(); }, HET_GIO_VE_NHA_MS);
+        let t = null;
+        const thu = () => {
+            if (dangInRef.current) { t = setTimeout(thu, 10000); return; }
+            resetSession();
+        };
+        t = setTimeout(thu, HET_GIO_VE_NHA_MS);
         return () => clearTimeout(t);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [timedOut]);

@@ -136,6 +136,16 @@ async function tongHopDoMuot(supabase, ngayRaw) {
     return { ngay, may: ra };
 }
 
+// Lúc booth ĐỌC số giấy (booth >= 0.0.39 gửi paper_luc). Số giấy có thể là số đọc từ 10 phút trước; đóng dấu lúc nhận
+// nhịp tim thì trang Doanh thu hiện số cũ như số mới. Giờ lạ (sai định dạng, tương lai, quá 1 ngày) -> lúc nhận.
+const lucDocGiay = (luc, now) => {
+    if (typeof luc !== 'string' || luc.length > 40) return now;
+    const t = Date.parse(luc);
+    const nhan = Date.parse(now);
+    if (!Number.isFinite(t) || t > nhan + 60000 || t < nhan - 86400000) return now;
+    return new Date(t).toISOString();
+};
+
 export default async function handler(req, res) {
     if (handleOptions(req, res)) return;
 
@@ -145,29 +155,28 @@ export default async function handler(req, res) {
         if (req.method === 'POST') {
             const action = String(req.body?.action || req.query?.action || '').trim();
 
-            // Booth gửi báo cáo cuối ngày (giấy còn + tiền mặt) lúc khởi động.
-            // Lưu vào app_configs key='booth_reports' (JSON) -> không cần đổi schema.
+            // Booth gửi báo cáo cuối ngày (giấy còn + tiền mặt) lúc khởi động. Mỗi máy MỘT dòng app_configs
+            // 'report:<device_id>' (như 'paper:'): trước đây cả JSON chung 'booth_reports' bị đọc-sửa-ghi, hai booth bật
+            // cùng lúc thì báo cáo của một máy bị ghi đè mất. Dòng chung cũ vẫn được đọc (dữ liệu trước bản này).
             if (action === 'report') {
                 const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
                 if (!deviceId) return json(res, 400, { error: 'Missing device_id' });
-
-                const { data: cfgRow } = await supabase
-                    .from('app_configs').select('config').eq('key', 'booth_reports').maybeSingle();
-                const reports = (cfgRow?.config && typeof cfgRow.config === 'object' && !Array.isArray(cfgRow.config))
-                    ? cfgRow.config : {};
-
-                reports[deviceId] = {
-                    paper_remaining: (req.body?.paper_remaining ?? null),
-                    cash_total: Number(req.body?.cash_total || 0),
-                    cash_count: Number(req.body?.cash_count || 0),
-                    business_date: req.body?.business_date || null,
-                    reported_at: new Date().toISOString(),
-                };
-
-                await supabase.from('app_configs').upsert(
-                    { key: 'booth_reports', config: reports, updated_at: new Date().toISOString() },
+                const now = new Date().toISOString();
+                const { error: rErr } = await supabase.from('app_configs').upsert(
+                    {
+                        key: `report:${deviceId.slice(0, 120)}`,
+                        config: {
+                            paper_remaining: (req.body?.paper_remaining ?? null),
+                            cash_total: Number(req.body?.cash_total || 0),
+                            cash_count: Number(req.body?.cash_count || 0),
+                            business_date: req.body?.business_date || null,
+                            reported_at: now,
+                        },
+                        updated_at: now,
+                    },
                     { onConflict: 'key' }
                 );
+                if (rErr) throw rErr;
                 return json(res, 200, { success: true });
             }
 
@@ -225,7 +234,7 @@ export default async function handler(req, res) {
             if (Number.isInteger(paper) && paper >= 0 && paper <= 100000) {
                 try {
                     const { error: pErr } = await supabase.from('app_configs').upsert(
-                        { key: `paper:${deviceId.slice(0, 120)}`, config: { con_lai: paper, luc: now }, updated_at: now },
+                        { key: `paper:${deviceId.slice(0, 120)}`, config: { con_lai: paper, luc: lucDocGiay(req.body?.paper_luc, now) }, updated_at: now },
                         { onConflict: 'key' }
                     );
                     if (pErr) console.warn('paper update failed:', pErr.message);
@@ -367,7 +376,12 @@ export default async function handler(req, res) {
         const { data: cfgRow } = await supabase
             .from('app_configs').select('config').eq('key', 'booth_reports').maybeSingle();
         const reports = (cfgRow?.config && typeof cfgRow.config === 'object' && !Array.isArray(cfgRow.config))
-            ? cfgRow.config : {};
+            ? { ...cfgRow.config } : {};
+        // Báo cáo mỗi máy một dòng ('report:<device_id>', mới) đè lên JSON chung cũ.
+        try {
+            const { data: rRows } = await supabase.from('app_configs').select('key, config').like('key', 'report:%');
+            (rRows || []).forEach((r) => { if (r.config && typeof r.config === 'object') reports[r.key.slice(7)] = r.config; });
+        } catch (rErr) { console.warn('report read failed:', rErr?.message || rErr); }
         // Đính kèm các MÁY (hostname) đã từng gửi nhịp tim với device_id đó
         const { data: mRow } = await supabase
             .from('app_configs').select('config').eq('key', 'booth_machines').maybeSingle();

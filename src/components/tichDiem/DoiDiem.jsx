@@ -147,7 +147,7 @@ const DoiDiem = ({ gia, mau, onApDung }) => {
                         <p className="mt-1 text-base" style={{ color: mau }}>Lượt này không được cộng dấu.</p>
                         {xacNhan.giaTri > gia && (
                             <p className="mt-1 text-base font-semibold" style={{ color: mau }}>
-                                Voucher lớn hơn giá lượt ({gia.toLocaleString('vi-VN')}đ), phần dư không được hoàn lại.
+                                Voucher lớn hơn số tiền còn thiếu ({gia.toLocaleString('vi-VN')}đ), phần dư không được hoàn lại.
                             </p>
                         )}
                         <div className="mt-6 flex gap-3">

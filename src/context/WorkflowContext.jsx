@@ -4,6 +4,8 @@ import { getDeviceId, getDeviceName, setDeviceName } from '../utils/deviceId';
 import { isSupabaseBrowserConfigured, supabase } from '../services/supabaseClient';
 import { API_URL, CLOUD_API_URL } from '../config/api';
 import { guiLaiInThemConKet } from '../utils/inThem';
+import { guiLaiLuotConKet } from '../utils/khoDoanhThu';
+import { layLuotDeKhoiPhuc, layTruong, luuLuotDangDo, xoaLuotDangDo, TRUONG_DA_TRA, TRUONG_LUOT } from '../utils/luotDangDo';
 const WorkflowContext = createContext();
 const isLocalApp = () => typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
 const apiPath = (path) => `${API_URL}${path}`;
@@ -30,6 +32,9 @@ const controlCanonLiveView = (action) => guiLenhMayAnh(`${CANON_MIDDLEWARE_URL}/
 // lại USB, rớt máy ảnh, kiosk kẹt ở bước Chụp) -> tạm ngưng giờ chỉ để MÀN HÌNH tắt theo power plan và
 // máy nghỉ tải (Chrome, mạng, cổng serial).
 const IDLE_SUSPEND_MS = 60 * 60 * 1000; // 1 giờ không ai chạm
+// "Về trang chủ" chờ tải ảnh gốc + video của album ở nền tối đa bấy nhiêu rồi mới tải lại trang. Trước là 15 s: khách
+// bấm ngay khi thấy QR thì 4-10 ảnh 24 MP + video chưa kịp lên, album mất ảnh lẻ và video (không có gửi bù).
+const CHO_TAI_NEN_MS = 90 * 1000;
 const IDLE_CHECK_MS = 30 * 1000;
 const IDLE_ACTIVITY_EVENTS = ['pointerdown', 'touchstart', 'keydown', 'wheel'];
 // Khách bỏ ngang TRƯỚC khi vào lượt (chọn bố cục / số lượng / thanh toán): không ai chạm bấy lâu thì
@@ -173,8 +178,15 @@ const cacheConfigs = (configs) => {
 const sameConfig = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export const WorkflowProvider = ({ children }) => {
-    const [currentStep, setCurrentStep] = useState(1);
-    const [sessionData, setSessionData] = useState({
+    // Lượt dở trước khi trang tải lại (utils/luotDangDo): đã trả -> mở lại ở Chuẩn bị (3.5); đang trả dở -> Thanh toán (3)
+    // với đúng mã lượt cũ. Chỉ ở trang booth, không ở trang admin.
+    const [khoiPhuc] = useState(() => (typeof window !== 'undefined' && window.location.pathname === '/' ? layLuotDeKhoiPhuc() : null));
+    const [currentStep, setCurrentStep] = useState(() => {
+        if (khoiPhuc?.loai === 'da_tra') return 3.5;
+        if (khoiPhuc?.loai === 'dang_tra') return 3;
+        return 1;
+    });
+    const [sessionData, setSessionData] = useState(() => ({
         layout: null,
         photos: [],
         paymentMethod: null, // 'cash', 'qr', 'code'
@@ -189,7 +201,25 @@ export const WorkflowProvider = ({ children }) => {
         // Chế độ chụp do KHÁCH chọn ở màn Welcome: 'normal' (ảnh chơi) | 'id' (ảnh thẻ).
         // Khác với isEventMode — cái đó là cài đặt TOÀN MÁY do nhân viên bật.
         captureMode: 'normal',
-    });
+        ...(khoiPhuc?.phien || {}),
+        ...(khoiPhuc?.loai === 'dang_tra' ? { luotDangTra: khoiPhuc.dangTra || null } : {}),
+    }));
+    useEffect(() => {
+        if (khoiPhuc) console.warn('[Workflow] khôi phục lượt dở sau khi trang tải lại:', khoiPhuc.loai, khoiPhuc.ma);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    // Đã trả xong mà chưa gửi lệnh in -> cất lượt (tải lại trang giữa chừng thì chụp lại, không phải trả lại). Đã gửi
+    // lệnh in -> bỏ: phần còn lại (doanh thu) do kho gửi bù lo, không cho chụp in lại miễn phí.
+    useEffect(() => {
+        if (sessionData.printedSessionId) { xoaLuotDangDo(); return; }
+        if (sessionData.paymentStatus !== 'completed') return;
+        luuLuotDangDo({
+            loai: 'da_tra',
+            ma: sessionData.luotThanhToan || null,
+            phien: { ...layTruong(sessionData, TRUONG_LUOT), ...layTruong(sessionData, TRUONG_DA_TRA) },
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sessionData.paymentStatus, sessionData.printedSessionId]);
 
 
     // Dynamic Configs
@@ -292,7 +322,11 @@ export const WorkflowProvider = ({ children }) => {
 
     // Doanh thu in thêm chưa lên cloud ở lần chạy trước (trang tải lại / mất mạng) -> gửi bù sau khi app ổn định.
     useEffect(() => {
-        const t = setTimeout(() => { guiLaiInThemConKet().catch(() => {}); }, 20000);
+        // Cùng lúc: doanh thu lượt chụp / ảnh thẻ đã in mà chưa lưu được (utils/khoDoanhThu).
+        const t = setTimeout(() => {
+            guiLaiInThemConKet().catch(() => {});
+            guiLaiLuotConKet().catch(() => {});
+        }, 20000);
         return () => clearTimeout(t);
     }, []);
 
@@ -459,6 +493,7 @@ export const WorkflowProvider = ({ children }) => {
 
             // Số giấy còn lại do backend booth trả trong nhịp tim (>= 0.0.39) -> gửi kèm nhịp tim cloud cho trang Doanh thu.
             let giayCon = null;
+            let giayLuc = null;
             try {
                 // Initial registration / sync on the local backend.
                 const res = await fetch(apiPath('/api/devices/heartbeat'), {
@@ -471,6 +506,7 @@ export const WorkflowProvider = ({ children }) => {
                     const data = await res.json();
                     if (!CLOUD_API_URL) applyDeviceMode(data.mode, true);
                     if (Number.isInteger(data.paper_remaining)) giayCon = data.paper_remaining;
+                    if (typeof data.paper_luc === 'string') giayLuc = data.paper_luc;
                 }
             } catch (error) {
                 console.error("Device sync failed:", error);
@@ -484,7 +520,7 @@ export const WorkflowProvider = ({ children }) => {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             action: 'heartbeat', deviceId: activeDeviceId, name: deviceName, machine,
-                            ...(giayCon !== null ? { paper_remaining: giayCon } : {}),
+                            ...(giayCon !== null ? { paper_remaining: giayCon, ...(giayLuc ? { paper_luc: giayLuc } : {}) } : {}),
                         })
                     });
                     if (cloudRes.ok) {
@@ -581,9 +617,17 @@ export const WorkflowProvider = ({ children }) => {
     // theo chặng bên dưới), nên không còn cần giới hạn riêng cho 5.5 như trước 0.0.30.
     const canPhotoEdit = photoEditOn;
 
+    // Mỗi bước chỉ được sang MỘT lần: hai nguồn cùng gọi nextStep trong một nhịp (hết giờ + chụp xong, hai lần chạm)
+    // trước đây nhảy HAI bước (bỏ qua Chọn ảnh / Chỉnh sửa). Lời gọi từ closure cũ (bước đã đổi) cũng bỏ qua.
+    const daSangTuRef = useRef(null);
+    useEffect(() => { daSangTuRef.current = null; }, [currentStep]);
     const nextStep = () => {
         const isIdPhoto = sessionData.captureMode === 'id';
+        const tu = currentStep;
+        if (daSangTuRef.current === tu) return;
+        daSangTuRef.current = tu;
         setCurrentStep((prev) => {
+            if (prev !== tu) return prev;
             // LUỒNG ẢNH THẺ: sau khi Chụp (4) thì rẽ sang Studio ảnh thẻ (8), rồi tới Kết quả (7).
             // Không đi qua Chọn ảnh (5) và Chỉnh sửa (6) — hai màn đó dành cho ảnh chơi.
             if (isIdPhoto && prev === 4) return 8;
@@ -664,6 +708,14 @@ export const WorkflowProvider = ({ children }) => {
     const timeLeft = isSessionActive ? Math.max(0, hanRef.current - daChay) : 0;
     const timedOut = isSessionActive && !!changHienTai && hanRef.current > 0 && daChay >= hanRef.current;
     const SESSION_DURATION = soGiayChang(changHienTai || (laTaiLen ? 'tai_len' : 'chup'), configs);
+    // Cộng thêm NGUYÊN giờ của chặng đang đứng tính từ BÂY GIỜ (màn Chụp: hết giờ mà máy ảnh hỏng chưa chụp được tấm
+    // nào -> nhân viên sửa xong bấm "Thử chụp lại"). Khách đã trả tiền nên không để lượt mất trắng.
+    const [, setNhipHan] = useState(0);
+    const themGioChang = () => {
+        const giay = soGiayChang(changHienTai || 'chup', configs);
+        setDaChay((d) => { hanRef.current = d + giay; return d; });
+        setNhipHan((n) => n + 1);
+    };
     const batDauDongHo = () => {
         changDaVaoRef.current = new Set();
         hanRef.current = 0;
@@ -794,20 +846,22 @@ export const WorkflowProvider = ({ children }) => {
     const resetSession = async () => {
         // Tắt live view trước khi reload để máy ảnh về trạng thái chờ (kết thúc phiên).
         controlCanonLiveView('stop-liveview');
-        // Chờ upload ảnh gốc/video ở nền xong (tối đa 15s) để KHÔNG mất ảnh khi reload. Reload
+        // Chờ upload ảnh gốc/video ở nền xong (tối đa CHO_TAI_NEN_MS) để KHÔNG mất ảnh khi reload. Reload
         // sẽ hủy mọi request đang chạy -> nếu bỏ qua bước chờ này, ảnh lẻ/video có thể mất.
         if (pendingMediaUpload) {
             // Chỉ hiện overlay "Đang lưu ảnh..." nếu phải chờ thật (>250ms). Upload đã xong thì
             // reload luôn, không chớp overlay.
             const showTimer = setTimeout(() => setSavingBeforeReset(true), 250);
             try {
-                await Promise.race([pendingMediaUpload, new Promise((resolve) => setTimeout(resolve, 15000))]);
+                await Promise.race([pendingMediaUpload, new Promise((resolve) => setTimeout(resolve, CHO_TAI_NEN_MS))]);
             } catch {
                 // ignore -> vẫn reload
             }
             clearTimeout(showTimer);
             pendingMediaUpload = null;
         }
+        // Kết thúc lượt bình thường -> không khôi phục gì sau khi tải lại.
+        xoaLuotDangDo();
         // Tự động tải lại trang để làm mới toàn bộ cài đặt (giá tiền, khung ảnh) và dọn dẹp bộ nhớ
         window.location.reload();
     };
@@ -904,6 +958,7 @@ export const WorkflowProvider = ({ children }) => {
                 idPhotoOn,
                 remoteOn,
                 timedOut,
+                themGioChang,
                 savingBeforeReset,
                 idleWarning,
                 setIdleHold,

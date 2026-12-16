@@ -8,6 +8,7 @@ import QRCodeStyling from 'qr-code-styling';
 import { LAYOUTS } from '../../data/layouts';
 import { getDeviceId } from '../../utils/deviceId';
 import { batDauDo, chotDoMuot, daGuiDoMuot, ghiLoi, ghiThoiGian } from '../../utils/doMuot';
+import { catLuotCho, xoaLuotCho } from '../../utils/khoDoanhThu';
 
 // Cấu hình URL API — dùng chung từ config/api
 import { API_URL, CLOUD_API_URL, FRAME_API_URL } from '../../config/api';
@@ -1310,10 +1311,6 @@ const Edit = () => {
                     return;
                 }
                 try {
-                    const compositeData = await uploadFile(blob);
-                    const compositeUrl = compositeData.url;
-                    const compositePublicId = compositeData.public_id;
-
                     // Session phải được tạo ở cùng nơi mà QR album và trang doanh thu đọc
                     // (CLOUD_API_URL). Nếu chỉ lưu local thì quét QR / xem doanh thu sẽ không thấy.
                     const sessionBaseUrl = CLOUD_API_URL || API_URL;
@@ -1340,7 +1337,27 @@ const Edit = () => {
                         sepay_order_codes: sessionData.sepayOrderCodes || undefined,
                         // Tiền chuyển khoản thực nhận (0.0.23) — lớn hơn phần còn thiếu = khách trả thừa.
                         qr_paid: sessionData.qrPaid || undefined,
+                        // Khách trả THỪA (máy không thối / chuyển khoản dư) -> trang Doanh thu đối soát két, hoàn tiền.
+                        tien_thua: sessionData.tienThua || undefined,
                     };
+                    // Sự kiện (miễn phí) KHÔNG thu tiền -> ghi amount=0, method='event' để KHÔNG bị
+                    // tính thành doanh thu tiền mặt ảo. Trả phí -> theo phương thức/giá thực.
+                    // Dựa vào việc lượt này ĐÃ TRẢ (bước Thanh toán xong), không dựa chế độ đang bật:
+                    // cloud đổi Event/Payment giữa lượt (nhịp tim 60 s) từng làm khách sự kiện thành
+                    // doanh thu ảo, hoặc khách đã trả thành 0đ.
+                    const phuongThucLuot = sessionData.paymentStatus === 'completed' ? (sessionData.paymentMethod || 'cash') : 'event';
+                    const tienLuot = sessionData.paymentStatus === 'completed' ? (sessionData.printPrice || 60000) : 0;
+                    // Ảnh ĐÃ in: cất bản ghi doanh thu (không ảnh) TRƯỚC khi tải ảnh album. Tải / lưu hỏng mà nhân viên
+                    // bấm Kết thúc thì lần mở app sau vẫn gửi bù (utils/khoDoanhThu).
+                    catLuotCho(sessionId, {
+                        layout_id: layout.id || 'strip_4',
+                        payment_method: phuongThucLuot,
+                        amount: tienLuot,
+                        meta_data: { ...metaData, gui_bu: true },
+                    });
+                    const compositeData = await uploadFile(blob);
+                    const compositeUrl = compositeData.url;
+                    const compositePublicId = compositeData.public_id;
                     ghiThoiGian('den_qr', performance.now() - batDauIn);
                     metaData.do_muot = chotDoMuot();
                     const buildSessionPayload = (photosArr) => ({
@@ -1348,13 +1365,8 @@ const Edit = () => {
                         composite_url: compositeUrl,
                         composite_public_id: compositePublicId,
                         photos: photosArr,
-                        // Sự kiện (miễn phí) KHÔNG thu tiền -> ghi amount=0, method='event' để KHÔNG bị
-                        // tính thành doanh thu tiền mặt ảo. Trả phí -> theo phương thức/giá thực.
-                        // Dựa vào việc lượt này ĐÃ TRẢ (bước Thanh toán xong), không dựa chế độ đang bật:
-                        // cloud đổi Event/Payment giữa lượt (nhịp tim 60 s) từng làm khách sự kiện thành
-                        // doanh thu ảo, hoặc khách đã trả thành 0đ.
-                        payment_method: sessionData.paymentStatus === 'completed' ? (sessionData.paymentMethod || 'cash') : 'event',
-                        amount: sessionData.paymentStatus === 'completed' ? (sessionData.printPrice || 60000) : 0,
+                        payment_method: phuongThucLuot,
+                        amount: tienLuot,
                         session_id: sessionId, // Gửi UUID frontend xuống backend để lưu
                         meta_data: metaData,
                     });
@@ -1363,6 +1375,7 @@ const Edit = () => {
                     //    KHÔNG phải chờ upload ảnh gốc + video motion (webm nặng) ở nền.
                     const batDauLuu = performance.now();
                     await axios.post(`${sessionBaseUrl}/api/sessions`, buildSessionPayload([]), { timeout: 20000 });
+                    xoaLuotCho(sessionId); // đã có bản ghi trên cloud
                     const luuMs = Math.round(performance.now() - batDauLuu);
                     daGuiDoMuot();
 
