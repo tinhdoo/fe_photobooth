@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useRef } from 'react';
-import { ArrowLeft, Banknote, Hash, Loader2, Printer, QrCode } from 'lucide-react';
+import { ArrowLeft, Banknote, Camera, Hash, Loader2, Printer, QrCode } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { getDeviceId } from '../../utils/deviceId';
 import { errorMessage } from '../../utils/errorMessage';
 import { batDauDo, ghiLoi } from '../../utils/doMuot';
+import { hoiTrangThaiMayAnh } from '../../utils/lenhMayAnh';
 import DoiDiem from '../tichDiem/DoiDiem';
 
 const formatVnd = (value) => `${Math.max(value, 0).toLocaleString('vi-VN')} VNĐ`;
@@ -284,6 +285,51 @@ const Payment = ({ inThem = null } = {}) => {
     }, [chuaTraGi, laInThem, method, soToCan]);
     const chanMayIn = chuaTraGi && mayIn?.ready === false;
     const dangKiemMayIn = chuaTraGi && mayIn === null;
+
+    // MÁY ẢNH PHẢI CÒN KẾT NỐI TRƯỚC KHI THU TIỀN (middleware /status, booth >= 0.0.39). Trước đây chỉ kiểm máy in:
+    // máy ảnh mất (cáp lỏng, máy tắt, EDSDK treo) thì khách vẫn trả tiền rồi kẹt ở màn Chụp chờ nhân viên.
+    // Chỉ chặn khi middleware báo MẤT liền >= MAY_ANH_MAT_CHAN_S: vào Thanh toán là đánh thức máy ảnh, lúc thức dậy
+    // middleware hay báo mất vài giây rồi tự nối lại -> không chặn oan. Không hỏi được / middleware cũ -> không chặn.
+    // In thêm không cần máy ảnh.
+    const MAY_ANH_MAT_CHAN_S = 10;
+    const [mayAnhMat, setMayAnhMat] = useState(false);
+    const mayAnhMatRef = useRef(false);
+    const matTuRef = useRef(0);
+    const kiemMayAnh = configs?.camera_mode === 'canon' && !laInThem;
+    useEffect(() => {
+        if (!kiemMayAnh || !chuaTraGi || method) return undefined;
+        let huy = false;
+        let dangKiem = false;
+        const kiem = async () => {
+            if (dangKiem) return;
+            dangKiem = true;
+            try {
+                const tt = await hoiTrangThaiMayAnh('http://localhost:5001');
+                if (huy) return;
+                // Mất bao lâu: middleware Canon tự báo; middleware chỉ có { connected } thì đếm từ lần đầu thấy mất.
+                let giay = 0;
+                if (tt?.mat) {
+                    if (!matTuRef.current) matTuRef.current = Date.now();
+                    giay = Math.max(tt.matGiay ?? 0, (Date.now() - matTuRef.current) / 1000);
+                } else {
+                    matTuRef.current = 0;
+                }
+                const mat = giay >= MAY_ANH_MAT_CHAN_S;
+                if (mat && !mayAnhMatRef.current) ghiLoi('may_anh_mat_thanh_toan', `Chặn thanh toán: máy ảnh mất ${Math.round(giay)} s`);
+                mayAnhMatRef.current = mat;
+                setMayAnhMat(mat);
+            } finally {
+                dangKiem = false;
+            }
+        };
+        kiem();
+        const timer = setInterval(kiem, 4000);
+        return () => {
+            huy = true;
+            clearInterval(timer);
+        };
+    }, [kiemMayAnh, chuaTraGi, method]);
+    const chanMayAnh = kiemMayAnh && chuaTraGi && mayAnhMat;
 
     // Đối chiếu tiền mặt với sổ của backend theo mã lượt: money_inserted bị lỡ (socket nối lại đúng lúc
     // chốt tờ) thì tờ đó vẫn được cộng. Chỉ TĂNG, không bao giờ giảm số trên màn hình.
@@ -758,7 +804,17 @@ const Payment = ({ inThem = null } = {}) => {
                 <div className="h-px flex-1 rounded-full" style={{ backgroundColor: `${primaryTextColor}40` }} />
             </div>
 
-            {chanMayIn ? (
+            {chanMayAnh ? (
+                <div className="w-full max-w-2xl rounded-3xl border border-red-200 bg-white/95 p-10 text-center shadow-md">
+                    <Camera size={56} className="mx-auto mb-4 text-red-500" />
+                    <p className="text-3xl font-bold" style={{ color: secondaryTextColor }}>Máy ảnh chưa sẵn sàng</p>
+                    <p className="mt-3 text-xl" style={{ color: primaryTextColor }}>Máy ảnh đang mất kết nối với máy tính.</p>
+                    <p className="mt-6 text-lg font-bold" style={{ color: primaryTextColor }}>
+                        Vui lòng gọi nhân viên. Bạn chưa phải trả tiền.
+                    </p>
+                    <p className="mt-2 text-sm opacity-70" style={{ color: primaryTextColor }}>Máy sẽ tự kiểm tra lại sau ít giây.</p>
+                </div>
+            ) : chanMayIn ? (
                 <div className="w-full max-w-2xl rounded-3xl border border-red-200 bg-white/95 p-10 text-center shadow-md">
                     <Printer size={56} className="mx-auto mb-4 text-red-500" />
                     <p className="text-3xl font-bold" style={{ color: secondaryTextColor }}>Máy in chưa sẵn sàng</p>

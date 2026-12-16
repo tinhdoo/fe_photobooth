@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useState, useEffect, useRef } from 'react';
+import { guiLenhMayAnh } from '../utils/lenhMayAnh';
 import { getDeviceId, getDeviceName, setDeviceName } from '../utils/deviceId';
 import { isSupabaseBrowserConfigured, supabase } from '../services/supabaseClient';
 import { API_URL, CLOUD_API_URL } from '../config/api';
@@ -21,13 +22,8 @@ export const themViecNen = (promise) => {
 // Canon middleware chạy ngay trên máy booth (cùng máy với trình duyệt kiosk).
 const CANON_MIDDLEWARE_URL = 'http://localhost:5001';
 // Bật/tắt Live View qua middleware. Không phải máy booth (vd cloud) -> fetch lỗi, bỏ qua.
-const controlCanonLiveView = (action) => {
-    try {
-        fetch(`${CANON_MIDDLEWARE_URL}/${action}`, { cache: 'no-store' }).catch(() => {});
-    } catch {
-        // ignore
-    }
-};
+// Có hạn chờ + không gửi chồng (utils/lenhMayAnh): máy ảnh treo thì lệnh không còn giữ kết nối Chrome mãi.
+const controlCanonLiveView = (action) => guiLenhMayAnh(`${CANON_MIDDLEWARE_URL}/${action}`);
 // TẠM NGƯNG KHI RẢNH: booth đứng ở Welcome quá lâu -> pause video nền, ngưng poll, đóng cổng
 // máy đọc tiền. Video nền chạy = Chrome giữ power request 'Display Required' -> màn hình không bao giờ tắt.
 // Từ 2026-10-24 máy tính KHÔNG còn sleep (Canon middleware xin giữ máy thức: sleep rồi thức là Windows dò

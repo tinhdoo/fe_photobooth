@@ -6,6 +6,7 @@ import { Camera } from 'lucide-react';
 import { FirebaseService } from '../../services/FirebaseService';
 import { demSuKien, ghiLoi, ghiThoiGian } from '../../utils/doMuot';
 import { latGuongAnhKemXem } from '../../utils/latAnh';
+import { guiLenhMayAnh } from '../../utils/lenhMayAnh';
 import { NhanRemote } from '../remote/BoothRemote';
 import { guiRemote, ngheRemote, useKetNoiRemote } from '../../remote/remoteBooth';
 
@@ -504,7 +505,7 @@ const Capture = () => {
             if (now - lastRecoveryAtRef.current < RECOVER_EVERY_MS) return;
             lastRecoveryAtRef.current = now;
             // Ép middleware bật lại EVF (EnsureSessionOpen + StartLiveView) rồi dựng lại /ws.
-            try { fetch('http://localhost:5001/start-liveview', { cache: 'no-store' }).catch(() => {}); } catch { /* ignore */ }
+            guiLenhMayAnh('http://localhost:5001/start-liveview'); // có hạn chờ, không gửi chồng khi lệnh trước còn treo
             setWsReconnectToken((t) => t + 1);
         }, 1000);
         return () => clearInterval(id);
