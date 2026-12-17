@@ -1,3 +1,5 @@
+import { catLuotCho } from '../../utils/khoDoanhThu';
+import { maDuTien, ghiNhanQR, tongKet, mayInSanSang, mayAnhSanSang } from '../../utils/chotLuot';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useRef } from 'react';
@@ -7,9 +9,9 @@ import { useWorkflow } from '../../context/WorkflowContext';
 import { getDeviceId } from '../../utils/deviceId';
 import { errorMessage } from '../../utils/errorMessage';
 import { batDauDo, ghiLoi } from '../../utils/doMuot';
-import { hoiTrangThaiMayAnh } from '../../utils/lenhMayAnh';
+import { guiLenhMayAnh, hoiTrangThaiMayAnh } from '../../utils/lenhMayAnh';
 import DoiDiem from '../tichDiem/DoiDiem';
-import { layTruong, luuLuotDangDo, TRUONG_LUOT } from '../../utils/luotDangDo';
+import { xoaLuotDangDo, luuInThem, layTruong, luuLuotDangDo, TRUONG_LUOT } from '../../utils/luotDangDo';
 
 const formatVnd = (value) => `${Math.max(value, 0).toLocaleString('vi-VN')} VNĐ`;
 import { API_URL, CLOUD_API_URL } from '../../config/api';
@@ -28,15 +30,21 @@ const Payment = ({ inThem = null } = {}) => {
     const inThemRef = useRef(inThem);
     inThemRef.current = inThem;
     const laInThem = !!inThem;
-    const prevStep = laInThem ? () => inThemRef.current?.onQuayLai() : prevStepGoc;
+    const prevStep = () => {
+        if (dangXuLyRef.current) return;
+        xoaLuotDangDo();
+        updateSessionData('luotDangTra', null);
+        if (laInThem) inThemRef.current?.onQuayLai();
+        else prevStepGoc();
+    };
     // Lượt đang trả dở trước khi trang tải lại (WorkflowContext khôi phục, utils/luotDangDo): dùng lại mã lượt, đơn QR và
     // mã đã dùng -> tiền mặt (sổ backend theo mã lượt) và chuyển khoản đã nhận vẫn được tính.
-    const dangTraCu = laInThem ? null : sessionData.luotDangTra;
+    const dangTraCu = laInThem ? inThem.trang?.dangTra : sessionData.luotDangTra;
     const [method, setMethod] = useState(null);
     const [loading, setLoading] = useState(false);
-    const [cashInserted, setCashInserted] = useState(0);
+    const [cashInserted, setCashInserted] = useState(dangTraCu?.cash || 0);
     const [code, setCode] = useState('');
-    const [voucher, setVoucher] = useState(() => (dangTraCu?.voucher?.used ? dangTraCu.voucher : null));
+    const [voucher, setVoucher] = useState(() => (dangTraCu?.voucher || null));
     const [qrOrder, setQrOrder] = useState(null);
     const [qrError, setQrError] = useState('');
     // MỌI đơn chuyển khoản đã tạo trong bước Thanh toán này {code, amount, paid, order}, được theo dõi tới
@@ -91,7 +99,7 @@ const Payment = ({ inThem = null } = {}) => {
     }, []);
     // Mã LƯỢT riêng gửi kèm lệnh dùng mã: lần dùng trước thành công mà mất phản hồi thì gửi lại vẫn được
     // cloud báo thành công (thay vì "đã được sử dụng" lặp mãi). Edit sau đó gắn mã với album thật.
-    const luotIdRef = useRef(dangTraCu?.luotId || null);
+    const luotIdRef = useRef(dangTraCu?.luotId || inThem?.maLan || null);
     if (!luotIdRef.current) {
         if (window.crypto?.randomUUID) {
             luotIdRef.current = window.crypto.randomUUID();
@@ -126,11 +134,40 @@ const Payment = ({ inThem = null } = {}) => {
 
     // Đánh dấu một đơn QR của bước này đã trả (từ vòng hỏi trạng thái hoặc socket SePay). Mỗi đơn chỉ
     // cộng một lần.
-    const danhDauDaTra = useCallback((maDon) => {
-        const don = donQrRef.current.find((d) => d.code === maDon);
-        if (!don || don.paid) return;
-        don.paid = true;
-        setDonDaTra((prev) => [...prev, { code: don.code, amount: don.amount }]);
+    const danhDauDaTra = useCallback((maDon, received) => {
+        if (!ghiNhanQR(donQrRef.current, maDon, received)) return;
+        setDonDaTra(donQrRef.current.filter(d => d.paid).map(({ code, amount }) => ({ code, amount })));
+    }, []);
+
+    const doiChieuQR = useCallback(async (don, timeout = 8000, stopped = () => false) => {
+        try {
+            const { data } = await axios.get(CLOUD_API_URL + '/api/sepay-orders', {
+                params: { code: don.code }, timeout,
+            });
+            if (!stopped() && data?.status === 'paid') danhDauDaTra(don.code, data.received);
+        } catch (error) {
+            console.warn('QR payment status check failed:', error.message);
+        }
+    }, [danhDauDaTra]);
+
+    const doiChieuTienMat = useCallback(async () => {
+        try {
+            const { data } = await axios.get(`${LOCAL_API_URL}/api/bill/status`, {
+                params: { luot: luotIdRef.current },
+                timeout: 3000,
+            });
+            const tong = Number(data?.tong_luot);
+            if (Number.isFinite(tong) && tong > cashRef.current) {
+                console.warn(`[Payment] doi chieu tien mat: man hinh ${cashRef.current}, backend ${tong} -> lay ${tong}`);
+                cashRef.current = tong;
+                setCashInserted((prev) => Math.max(prev, tong));
+                setBillPending(null);
+            }
+            return data;
+        } catch (e) {
+            // backend chưa trả lời -> lần sau
+            return null;
+        }
     }, []);
 
     const handlePaymentSuccess = useCallback((baseMethod, extraData = {}) => {
@@ -140,25 +177,31 @@ const Payment = ({ inThem = null } = {}) => {
         // Mã chỉ che PHẦN CÒN THIẾU sau tiền mặt + chuyển khoản -> doanh thu tiền mặt / QR khớp đúng số
         // tiền thu được. Tiền mặt + chuyển khoản đã đủ cả giá thì KHÔNG dùng mã (mã còn nguyên cho khách).
         const nhapMa = extraData.voucher || voucher;
-        const activeVoucherValue = Math.max(Math.min(nhapMa?.value || 0, price - cashInserted - qrDaTra), 0);
-        const activeVoucher = activeVoucherValue > 0 ? nhapMa : null;
-        // Phương thức = các nguồn tiền THỰC SỰ dùng, theo thứ tự code, cash, qr: 'cash', 'qr', 'code',
-        // 'code+cash', 'code+qr', và từ 0.0.23 'cash+qr', 'code+cash+qr' (trang Doanh thu tách phần tiền
-        // mặt theo cash_inserted).
-        const tienThua = cashInserted + qrDaTra + activeVoucherValue - price;
-        const phuongThuc = [activeVoucher && 'code', cashInserted > 0 && 'cash', qrDaTra > 0 && 'qr']
-            .filter(Boolean).join('+') || baseMethod || method || 'cash';
         datXuLy(true);
         setLoading(true);
+        // Đọc lại cả hai nguồn sau khi khóa nhận tiền và sau khi dùng mã.
+        const reconcile = () => Promise.all([
+            doiChieuTienMat(),
+            ...donQrRef.current.filter(d => !d.paid).map(d => doiChieuQR(d, 3000)),
+        ]);
+        const snapshot = () => tongKet(price, cashRef.current, donQrRef.current, nhapMa, baseMethod || method || 'cash');
         setTimeout(async () => {
+            await reconcile();
+            let { activeVoucher, activeVoucherValue: reserved } = snapshot();
             if (activeVoucher?.id && !activeVoucher.used) {
                 try {
-                    await axios.post(`${CLOUD_API_URL}/api/codes`, {
+                    const { data: useResult } = await axios.post(`${CLOUD_API_URL}/api/codes`, {
                         action: 'use',
                         id: activeVoucher.id,
+                        due: price - cashRef.current,
+                        check_qr: donQrRef.current.length > 0,
                         session_id: luotIdRef.current,
                     }, { timeout: 15000 });
-                    setVoucher((prev) => prev?.id === activeVoucher.id ? { ...prev, used: true } : prev);
+                    if (useResult?.paidInstead) {
+                        for (const d of useResult.paidInstead) danhDauDaTra(d.code, d.received);
+                        if (snapshot().activeVoucherValue > 0) throw new Error('Chưa đối chiếu đủ tiền chuyển khoản.');
+                        activeVoucher = null;
+                    } else setVoucher((prev) => prev?.id === activeVoucher.id ? { ...prev, used: true } : prev);
                 } catch (error) {
                     setLoading(false);
                     datXuLy(false);
@@ -174,6 +217,13 @@ const Payment = ({ inThem = null } = {}) => {
                     return;
                 }
             }
+
+            if (activeVoucher?.id && !activeVoucher.used) await reconcile();
+            const { cashInserted, qrDaTra, donDaTra } = snapshot();
+            // Nếu tiền về sau khi cloud đã chốt mã, giữ vết mã và toàn bộ phần cần hoàn.
+            const activeVoucherValue = activeVoucher ? reserved : 0;
+            const tienThua = cashInserted + qrDaTra + activeVoucherValue - price;
+            const phuongThuc = [activeVoucher && 'code', cashInserted > 0 && 'cash', qrDaTra > 0 && 'qr'].filter(Boolean).join('+');
 
             setLoading(false);
             if (laInThem) {
@@ -194,7 +244,18 @@ const Payment = ({ inThem = null } = {}) => {
                 });
                 return;
             }
-            updateSessionData('luotThanhToan', luotIdRef.current);
+            const id = luotIdRef.current;
+            catLuotCho(id, {
+                layout_id: sessionData.layout?.id || 'strip_4', amount: price, payment_method: phuongThuc,
+                meta_data: {
+                    gui_bu: true, device_id: getDeviceId(), cash_inserted: cashInserted,
+                    payment_code: activeVoucher?.code, payment_code_applied: activeVoucherValue,
+                    payment_code_value: activeVoucher?.value, qr_paid: qrDaTra, tien_thua: tienThua,
+                    sepay_order_code: donDaTra[0]?.code, sepay_order_codes: donDaTra.map(d => d.code),
+                },
+            });
+            updateSessionData('printAttemptId', id);
+            updateSessionData('luotThanhToan', id);
             updateSessionData('luotDangTra', null);
             updateSessionData('paymentMethod', phuongThuc);
             updateSessionData('paymentStatus', 'completed');
@@ -234,11 +295,11 @@ const Payment = ({ inThem = null } = {}) => {
             }
             nextStep();
         }, 500);
-    }, [cashInserted, datXuLy, donDaTra, laInThem, method, nextStep, price, qrDaTra, updateSessionData, voucher]);
+    }, [datXuLy, danhDauDaTra, sessionData.layout, doiChieuQR, doiChieuTienMat, laInThem, method, nextStep, price, updateSessionData, voucher]);
 
     // Cập nhật ref mỗi render để socket handler (tạo 1 lần) luôn thấy giá trị hiện tại.
     methodRef.current = method;
-    cashRef.current = cashInserted;
+    cashRef.current = Math.max(cashRef.current, cashInserted);
 
     // Khách đang trả dở thì booth KHÔNG tự về trang chủ dù lâu không ai chạm (WorkflowContext): đã nhét
     // tiền, máy đang nhận / trả tờ, đang chốt thanh toán, đã nhận chuyển khoản, hoặc còn đơn chuyển khoản
@@ -255,7 +316,7 @@ const Payment = ({ inThem = null } = {}) => {
     // MÁY IN PHẢI IN ĐƯỢC TRƯỚC KHI THU TIỀN (backend /api/printer/ready: có trong Windows, không ngoại tuyến /
     // lỗi / hết giấy, đủ giấy cho lượt này). Trước 0.0.25 máy in chỉ được kiểm lúc khởi động: máy in tắt hoặc hết
     // giấy giữa ngày thì khách vẫn trả tiền rồi mới kẹt ở bước in. Chỉ chặn khi khách CHƯA trả gì (đã trả một
-    // phần thì phải cho trả nốt). Không hỏi được (mạng / quá giờ) thì cho trả tiền, không chặn oan.
+    // phần thì phải cho trả nốt). Không xác minh được thì tạm dừng nhận lượt mới.
     // null = đang kiểm lần đầu.
     const [mayIn, setMayIn] = useState(null);
     const soToCan = useMemo(() => {
@@ -271,20 +332,18 @@ const Payment = ({ inThem = null } = {}) => {
     const chuaTraGi = cashInserted === 0 && qrDaTra === 0 && !voucher?.used;
     // Đã nhét tiền / đã mở QR / mã đã dùng -> cất lượt dở (tải lại trang thì quay về đây với đúng mã lượt).
     useEffect(() => {
-        if (laInThem || sessionData.paymentStatus === 'completed') return;
-        if (chuaTraGi && !donQrRef.current.length) return;
-        luuLuotDangDo({
-            loai: 'dang_tra',
-            ma: luotIdRef.current,
-            phien: layTruong(sessionData, TRUONG_LUOT),
-            dangTra: {
-                luotId: luotIdRef.current,
-                donQr: donQrRef.current.map((d) => ({ code: d.code, amount: d.amount, order: d.order, taoLuc: d.taoLuc })),
-                voucher: voucher?.used ? voucher : null,
-            },
-        });
+        if (dangXuLyRef.current || (!laInThem && sessionData.paymentStatus === 'completed')) return;
+        const dangTra = {
+            luotId: luotIdRef.current, cash: cashRef.current,
+            donQr: donQrRef.current.map(({code, amount, order, taoLuc}) => ({code, amount, order, taoLuc})),
+            voucher: voucher || null,
+        };
+        if (laInThem) luuInThem(sessionData, { ...inThemRef.current.trang, dangTra });
+        else if (!chuaTraGi || donQrRef.current.length || method === 'cash' || voucher) {
+            luuLuotDangDo({ loai: 'dang_tra', ma: luotIdRef.current, phien: layTruong(sessionData, TRUONG_LUOT), dangTra });
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [laInThem, chuaTraGi, cashInserted, qrDaTra, voucher, qrOrder]);
+    }, [laInThem, chuaTraGi, cashInserted, qrDaTra, voucher, qrOrder, method]);
     // Kiểm CẢ khi khách đã vào một hình thức (màn tiền mặt / QR / nhập mã / đổi điểm): trước đây vào là thôi kiểm,
     // máy in hết giấy lúc khách đang gõ mã thì mã đủ giá vẫn được dùng và khách kẹt ở bước in.
     useEffect(() => {
@@ -301,14 +360,14 @@ const Payment = ({ inThem = null } = {}) => {
                     timeout: 10000,
                 });
                 if (huy) return;
-                if (data?.ready === false) {
-                    console.warn('[Payment] may in chua san sang:', data.ly_do);
-                    setMayIn({ ready: false, lyDo: data.ly_do || 'Máy in chưa sẵn sàng' });
+                if (!mayInSanSang(data)) {
+                    console.warn('[Payment] may in chua san sang:', data?.ly_do);
+                    setMayIn({ ready: false, lyDo: data?.ly_do || 'Máy in chưa sẵn sàng' });
                 } else {
                     setMayIn({ ready: true });
                 }
             } catch {
-                if (!huy) setMayIn({ ready: true });
+                if (!huy) setMayIn({ ready: false, lyDo: 'Không kết nối được dịch vụ máy in. Đang thử lại.' });
             } finally {
                 dangKiem = false;
             }
@@ -322,18 +381,13 @@ const Payment = ({ inThem = null } = {}) => {
         };
     }, [chuaTraGi, laInThem, soToCan]);
     const chanMayIn = chuaTraGi && mayIn?.ready === false;
-    const dangKiemMayIn = chuaTraGi && mayIn === null;
 
     // MÁY ẢNH PHẢI CÒN KẾT NỐI TRƯỚC KHI THU TIỀN (middleware /status, booth >= 0.0.39). Trước đây chỉ kiểm máy in:
     // máy ảnh mất (cáp lỏng, máy tắt, EDSDK treo) thì khách vẫn trả tiền rồi kẹt ở màn Chụp chờ nhân viên.
-    // Chỉ chặn khi middleware báo MẤT liền >= MAY_ANH_MAT_CHAN_S: vào Thanh toán là đánh thức máy ảnh, lúc thức dậy
-    // middleware hay báo mất vài giây rồi tự nối lại -> không chặn oan. Không hỏi được / middleware cũ -> không chặn.
-    // In thêm không cần máy ảnh.
-    const MAY_ANH_MAT_CHAN_S = 10;
-    const [mayAnhMat, setMayAnhMat] = useState(false);
+    // Tạm khóa ngay khi chưa xác minh được. Tiếp tục dò để tự mở khi Canon thức dậy.
+    const [mayAnhMat, setMayAnhMat] = useState(null);
     const mayAnhMatRef = useRef(false);
-    const matTuRef = useRef(0);
-    const kiemMayAnh = configs?.camera_mode === 'canon' && !laInThem;
+    const kiemMayAnh = (configs?.camera_mode || 'canon') === 'canon' && !laInThem && sessionData.source !== 'upload';
     useEffect(() => {
         if (!kiemMayAnh || !chuaTraGi) return undefined;
         let huy = false;
@@ -344,16 +398,9 @@ const Payment = ({ inThem = null } = {}) => {
             try {
                 const tt = await hoiTrangThaiMayAnh('http://localhost:5001');
                 if (huy) return;
-                // Mất bao lâu: middleware Canon tự báo; middleware chỉ có { connected } thì đếm từ lần đầu thấy mất.
-                let giay = 0;
-                if (tt?.mat) {
-                    if (!matTuRef.current) matTuRef.current = Date.now();
-                    giay = Math.max(tt.matGiay ?? 0, (Date.now() - matTuRef.current) / 1000);
-                } else {
-                    matTuRef.current = 0;
-                }
-                const mat = giay >= MAY_ANH_MAT_CHAN_S;
-                if (mat && !mayAnhMatRef.current) ghiLoi('may_anh_mat_thanh_toan', `Chặn thanh toán: máy ảnh mất ${Math.round(giay)} s`);
+                const mat = !mayAnhSanSang(tt);
+                if (mat) guiLenhMayAnh('http://localhost:5001/start-liveview');
+                if (mat && !mayAnhMatRef.current) ghiLoi('may_anh_mat_thanh_toan', 'Không xác minh được kết nối Canon');
                 mayAnhMatRef.current = mat;
                 setMayAnhMat(mat);
             } finally {
@@ -368,7 +415,8 @@ const Payment = ({ inThem = null } = {}) => {
         };
     }, [kiemMayAnh, chuaTraGi]);
     const chanMayAnh = kiemMayAnh && chuaTraGi && mayAnhMat;
-    const biChan = chanMayIn || chanMayAnh;
+    const dangKiemThietBi = chuaTraGi && (mayIn === null || (kiemMayAnh && mayAnhMat === null));
+    const biChan = chanMayIn || chanMayAnh || dangKiemThietBi;
     const biChanRef = useRef(false);
     biChanRef.current = biChan;
     // Bị chặn lúc khách đang ở trong một hình thức mà CHƯA trả gì -> đưa về màn chọn (màn chặn hiện ở đó; màn tiền mặt
@@ -382,25 +430,7 @@ const Payment = ({ inThem = null } = {}) => {
 
     // Đối chiếu tiền mặt với sổ của backend theo mã lượt: money_inserted bị lỡ (socket nối lại đúng lúc
     // chốt tờ) thì tờ đó vẫn được cộng. Chỉ TĂNG, không bao giờ giảm số trên màn hình.
-    const doiChieuTienMat = useCallback(async () => {
-        try {
-            const { data } = await axios.get(`${LOCAL_API_URL}/api/bill/status`, {
-                params: { luot: luotIdRef.current },
-                timeout: 3000,
-            });
-            const tong = Number(data?.tong_luot);
-            if (Number.isFinite(tong) && tong > cashRef.current) {
-                console.warn(`[Payment] doi chieu tien mat: man hinh ${cashRef.current}, backend ${tong} -> lay ${tong}`);
-                cashRef.current = tong;
-                setCashInserted((prev) => Math.max(prev, tong));
-                setBillPending(null);
-            }
-            return data;
-        } catch (e) {
-            // backend chưa trả lời -> lần sau
-            return null;
-        }
-    }, []);
+
 
     // Áp một mã đã kiểm (khách nhập mã, hoặc voucher đổi từ thẻ tích điểm). Mã chỉ ghi vào phiên khi thanh toán
     // XONG (handlePaymentSuccess), không ghi lúc kiểm tra.
@@ -488,7 +518,8 @@ const Payment = ({ inThem = null } = {}) => {
                 cashRef.current = Math.max(cashRef.current, tong);
                 setCashInserted((prev) => Math.max(prev, tong));
             } else {
-                setCashInserted((prev) => prev + (Number(data?.amount) || 0));
+                cashRef.current += Number(data?.amount) || 0;
+                setCashInserted(cashRef.current);
             }
             setBillPending(null);
             if (Array.isArray(data?.trace)) cashTraceRef.current = data.trace;
@@ -507,7 +538,7 @@ const Payment = ({ inThem = null } = {}) => {
 
         socket.on('sepay_payment_success', (data) => {
             // Mọi đơn của bước này (không chỉ đơn đang hiện); việc chuyển bước do effect "đủ tiền" lo.
-            if (data?.order_code) danhDauDaTra(data.order_code);
+            if (data?.order_code) danhDauDaTra(data.order_code, Number(data.amount));
         });
 
         socket.on('bill_status', (data) => {
@@ -545,12 +576,17 @@ const Payment = ({ inThem = null } = {}) => {
         // giá mà lần dùng mã trước bị lỗi) — tiền mặt không chạy ở màn QR / nhập mã. Chuyển khoản đã
         // nhận thì chạy ở MỌI màn: đơn QR được theo dõi cả khi khách đã Quay lại (0.0.23).
         const dangNhan = billPending?.status === 'dang_nhan';
+        if (maDuTien({ voucher, remainingAmount, blocked: biChan || xacNhanRoi,
+            processing: loading || errorModal.show, pendingBill: dangNhan })) {
+            handlePaymentSuccess('code');
+            return;
+        }
         const choTienMat = method === 'cash' || !method;
         const daTra = cashInserted + qrDaTra;
         if ((choTienMat || qrDaTra > 0) && !loading && !errorModal.show && !dangNhan && daTra > 0 && daTra >= remainingAmount) {
             handlePaymentSuccess(qrDaTra > 0 ? 'qr' : 'cash');
         }
-    }, [billPending, cashInserted, errorModal.show, handlePaymentSuccess, loading, method, qrDaTra, remainingAmount]);
+    }, [biChan, voucher, xacNhanRoi, billPending, cashInserted, errorModal.show, handlePaymentSuccess, loading, method, qrDaTra, remainingAmount]);
 
     // Lưới an toàn: backend luôn chốt tờ trong ≤ 10 s (hẹn giờ). Mất sự kiện (socket reconnect) thì sau
     // 15 s mở khoá nút Quay lại (và đối chiếu với sổ backend), không để khách kẹt ở màn tiền mặt.
@@ -597,13 +633,13 @@ const Payment = ({ inThem = null } = {}) => {
     // Còn phải trả = conLai (sau mã, tiền mặt, chuyển khoản): đủ tiền thì đóng cổng ngay, không nhận thừa.
     const conPhaiTra = conLai > 0;
     useEffect(() => {
-        const onCashScreen = method === 'cash' && conPhaiTra && !loading && !dangXuLy;
+        const onCashScreen = !biChan && method === 'cash' && conPhaiTra && !loading && !dangXuLy;
         sendBillAccept(onCashScreen);
         return () => {
             // Rời màn / unmount -> luôn tắt nhận tiền.
             sendBillAccept(false);
         };
-    }, [method, conPhaiTra, loading, dangXuLy, sendBillAccept]);
+    }, [biChan, method, conPhaiTra, loading, dangXuLy, sendBillAccept]);
 
     // Ở màn tiền mặt: đối chiếu định kỳ với sổ backend (rẻ: không đụng cổng COM) — lưới an toàn cho mọi
     // money_inserted bị lỡ mà socket không hề báo mất kết nối. Lần hỏi này (kèm mã lượt) cũng là nhịp
@@ -698,7 +734,7 @@ const Payment = ({ inThem = null } = {}) => {
                     amount: soTien,
                     // In thêm: mã LẦN IN THÊM, không phải mã album gốc — Doanh thu ghép đơn theo session_id trước,
                     // mang mã gốc là tiền in thêm bị gộp vào lượt gốc (mất hẳn nếu bản ghi in thêm chưa lên).
-                    session_id: inThem ? (inThem.maLan || null) : (sessionData?.sessionId || sessionData?.uuid || null),
+                    session_id: luotIdRef.current,
                     device_id: getDeviceId(),
                 });
                 // Ghi nhận đơn kể cả khi khách đã rời màn QR: đơn có thật trên cloud, theo dõi cho chắc và
@@ -729,7 +765,6 @@ const Payment = ({ inThem = null } = {}) => {
             cancelled = true;
             if (qrRequestRef.current === requestId) setLoading(false);
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [method, qrOrder, qrError, conLai]);
 
     useEffect(() => {
@@ -746,17 +781,7 @@ const Payment = ({ inThem = null } = {}) => {
             if (!choTra.length) return;
             dangHoi = true;
             try {
-                await Promise.all(choTra.map(async (don) => {
-                    try {
-                        const { data } = await axios.get(`${CLOUD_API_URL}/api/sepay-orders`, {
-                            params: { code: don.code },
-                            timeout: 8000,
-                        });
-                        if (!stopped && data?.status === 'paid') danhDauDaTra(don.code);
-                    } catch (error) {
-                        console.warn('QR payment status check failed:', error.message);
-                    }
-                }));
+                await Promise.all(choTra.map(don => doiChieuQR(don, 8000, () => stopped)));
             } finally {
                 dangHoi = false;
             }
@@ -770,7 +795,7 @@ const Payment = ({ inThem = null } = {}) => {
             stopped = true;
             clearInterval(interval);
         };
-    }, [danhDauDaTra]);
+    }, [doiChieuQR]);
 
     const methods = useMemo(() => [
         { id: 'cash', icon: Banknote, label: 'Tiền mặt' },
@@ -806,7 +831,7 @@ const Payment = ({ inThem = null } = {}) => {
             // Đơn QR thôi HIỆN nhưng vẫn được theo dõi (donQrRef), chọn lại chuyển khoản thì hiện lại.
             setQrOrder(null);
             setQrError('');
-        } else if (cashInserted > 0 || donQrRef.current.some((d) => !d.paid)) {
+        } else if (cashInserted > 0 || qrDaTra > 0 || donQrRef.current.some((d) => !d.paid)) {
             // Rời bước Thanh toán là mất tiền mặt đã nhét và thôi theo dõi đơn chuyển khoản -> hỏi lại.
             setXacNhanRoi(true);
         } else {
@@ -886,15 +911,15 @@ const Payment = ({ inThem = null } = {}) => {
                 </div>
             ) : (
             <>
-            {dangKiemMayIn && (
+            {dangKiemThietBi && (
                 <p className="mb-4 flex items-center gap-2 text-base font-semibold" style={{ color: primaryTextColor }}>
-                    <Loader2 size={18} className="animate-spin" /> Đang kiểm tra máy in...
+                    <Loader2 size={18} className="animate-spin" /> Đang kiểm tra thiết bị...
                 </p>
             )}
             <div className="grid w-full max-w-3xl grid-cols-3 gap-6">
                 {methods.map((item) => {
                     const Icon = item.icon;
-                    const disabled = (item.id === 'code' && Boolean(voucher)) || dangKiemMayIn;
+                    const disabled = (item.id === 'code' && Boolean(voucher)) || dangKiemThietBi;
                     return (
                         <button
                             type="button"
@@ -915,7 +940,7 @@ const Payment = ({ inThem = null } = {}) => {
                 <button
                     type="button"
                     onClick={() => selectMethod('diem')}
-                    disabled={dangKiemMayIn}
+                    disabled={dangKiemThietBi}
                     className="mt-6 flex w-full max-w-3xl items-center justify-center gap-3 rounded-3xl border border-[#F6E6C9] bg-white/90 py-5 text-xl font-bold shadow-md active:scale-95 disabled:opacity-60"
                     style={{ color: primaryTextColor }}
                 >
@@ -1110,7 +1135,7 @@ const Payment = ({ inThem = null } = {}) => {
             {/* Pre-warm live view Canon (EVF) ngay từ bước thanh toán: mở sẵn luồng MJPEG để khi
                 vào bước chụp live view đã ra hình -> video motion ảnh ĐẦU không bị trống. Ẩn nhưng
                 vẫn stream. Chỉ áp dụng canon mode. */}
-            {configs?.camera_mode === 'canon' && !inThem && (
+            {kiemMayAnh && (
                 <img
                     ref={liveImgRef}
                     src="http://localhost:5001/liveview"

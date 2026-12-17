@@ -49,15 +49,6 @@ export const doDaiKhung = (k) => {
 
 const vongTuan = (x) => ((x % PHUT_TUAN) + PHUT_TUAN) % PHUT_TUAN;
 
-// Khung có phủ thời điểm `luc` không. Tính trên vòng tuần (phút kể từ 00:00 CN) -> khung qua đêm T7 sang CN vẫn đúng.
-export const khungPhu = (k, luc) => {
-    const dai = doDaiKhung(k);
-    if (!dai) return false;
-    const tu = docPhut(k.tu);
-    const w = luc.getDay() * PHUT_NGAY + luc.getHours() * 60 + luc.getMinutes();
-    return ngayKhung(k).some((d) => vongTuan(w - (d * PHUT_NGAY + tu)) < dai);
-};
-
 // Hai khung có giờ chồng nhau ở ngày nào đó không (trang Cài đặt chặn khung trùng).
 export const khungTrung = (a, b) => {
     const da = doDaiKhung(a);
@@ -122,7 +113,30 @@ const giaMocCu = (lich, configs, now) => {
     return best ? best.item : null;
 };
 
-export const getCurrentPricing = (configs, now = new Date()) => {
+// Khung giờ đang chạy lúc `now` + lúc khung kết thúc. Trang Cài đặt không cho khung trùng; nếu vẫn trùng, khung
+// thêm sau thắng. Trả { khung, het: Date } hoặc null.
+export const khungDangChay = (configs, now = new Date()) => {
+    let tot = null;
+    const w = now.getDay() * PHUT_NGAY + now.getHours() * 60 + now.getMinutes();
+    for (const k of docLichGia(configs?.price_schedule)) {
+        if (k.kieu !== 'khung' || k.enabled === false) continue;
+        const dai = doDaiKhung(k);
+        if (!dai) continue;
+        const tu = docPhut(k.tu);
+        for (const d of ngayKhung(k)) {
+            const vao = vongTuan(w - (d * PHUT_NGAY + tu)); // số phút đã vào khung
+            if (vao >= dai || (tot && Number(k.id) <= Number(tot.khung.id))) continue;
+            const het = new Date(now);
+            het.setSeconds(0, 0);
+            het.setMinutes(het.getMinutes() + (dai - vao));
+            tot = { khung: k, het };
+        }
+    }
+    return tot;
+};
+
+// Giá khi KHÔNG tính khung giờ: mốc kiểu cũ nếu có, không thì giá gốc.
+const giaNgoaiKhung = (configs, now) => {
     const base = {
         price: parseInt(configs?.price) || 60000,
         print_price: parseInt(configs?.print_price) || 20000,
@@ -131,37 +145,60 @@ export const getCurrentPricing = (configs, now = new Date()) => {
     };
 
     const lich = docLichGia(configs?.price_schedule);
-    if (lich.length === 0) return base;
+    const it = lich.length ? giaMocCu(lich, configs, now) : null;
+    return it ? {
+        price: parseInt(it.price) || base.price,
+        print_price: parseInt(it.print_price) || base.print_price,
+        mobile_price: parseInt(it.mobile_price) || base.mobile_price,
+        mobile_print_price: parseInt(it.mobile_print_price) || base.mobile_print_price,
+    } : base;
+};
 
-    let gia = base;
+export const getCurrentPricing = (configs, now = new Date()) => {
+    let gia = null;
     try {
-        const it = giaMocCu(lich, configs, now);
-        if (it) {
-            gia = {
-                price: parseInt(it.price) || base.price,
-                print_price: parseInt(it.print_price) || base.print_price,
-                mobile_price: parseInt(it.mobile_price) || base.mobile_price,
-                mobile_print_price: parseInt(it.mobile_print_price) || base.mobile_print_price,
-            };
-        }
-
-        // Khung giờ đang chạy. Trang Cài đặt không cho khung trùng; nếu vẫn trùng, khung thêm sau thắng.
-        let khung = null;
-        for (const k of lich) {
-            if (k.kieu !== 'khung' || k.enabled === false || !khungPhu(k, now)) continue;
-            if (!khung || Number(k.id) > Number(khung.id)) khung = k;
-        }
-        if (khung) {
+        gia = giaNgoaiKhung(configs, now);
+        const dang = khungDangChay(configs, now);
+        if (dang) {
             gia = {
                 ...gia,
-                price: parseInt(khung.price) || gia.price,
-                print_price: parseInt(khung.print_price) || gia.print_price,
+                price: parseInt(dang.khung.price) || gia.price,
+                print_price: parseInt(dang.khung.print_price) || gia.print_price,
             };
         }
     } catch (e) {
         console.error('Error parsing price schedule:', e);
     }
-    return gia;
+    return gia || {
+        price: parseInt(configs?.price) || 60000,
+        print_price: parseInt(configs?.print_price) || 20000,
+        mobile_price: parseInt(configs?.mobile_price) || 30000,
+        mobile_print_price: parseInt(configs?.mobile_print_price) || 10000,
+    };
+};
+
+// "Giờ vàng": khung giờ đang chạy có giá chụp THẤP hơn giá ngoài khung -> màn Chọn bố cục hiện giá cũ gạch ngang
+// + nhãn. Khung tăng giá (cuối tuần đắt hơn) hay giá rẻ đến từ mốc kiểu cũ thì không hiện.
+// Trả { giaCu, gia, het: Date } hoặc null.
+export const gioVang = (configs, now = new Date()) => {
+    try {
+        const dang = khungDangChay(configs, now);
+        const gia = parseInt(dang?.khung?.price);
+        if (!gia) return null;
+        const giaCu = giaNgoaiKhung(configs, now).price;
+        if (!(gia < giaCu)) return null;
+        // Khung liền sau (hoặc khung chồng dài hơn) cùng giá -> giờ vàng còn kéo dài: nhãn "đến HH:MM" lấy giờ hết THẬT,
+        // không phải giờ hết của riêng khung đang thắng (trước đây báo hết sớm, khách tưởng sắp lên giá).
+        let het = dang.het;
+        for (let i = 0; i < 14; i += 1) {
+            const tiep = khungDangChay(configs, het);
+            if (!tiep || parseInt(tiep.khung.price) !== gia || !(tiep.het > het)) break;
+            het = tiep.het;
+        }
+        return { giaCu, gia, het };
+    } catch {
+        return null;
+    }
 };
 
 // Giá từng đoạn trong 7 ngày của tuần chứa `moc` (T2 -> CN), cho bảng xem trước ở Cài đặt. Cắt ngày tại mọi mốc

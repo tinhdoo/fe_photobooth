@@ -3,7 +3,9 @@ import axios from 'axios';
 import { AlertCircle, Eye, Printer, RefreshCcw, X } from 'lucide-react';
 
 const statusLabel = {
-    sent: 'Đã in',
+    sent: 'Đã gửi lệnh',
+    review: 'Cần đối soát',
+    waiting: 'Máy phản hồi chậm',
     failed: 'Lỗi in',
     pending: 'Đang chờ',
     not_printed: 'Chưa in',
@@ -61,16 +63,31 @@ const StaffPanel = ({ onClose, embedded = false }) => {
         const copies = Number(requestedCopies || 0);
         if (!Number.isFinite(copies) || copies < 1) return;
 
+        let confirmed;
+        if (mode === 'retry') {
+            if (['pending', 'waiting'].includes(session.printStatus)) return;
+            const value = window.prompt(
+                'Kiểm tra máy và hàng đợi Windows, bảo đảm lệnh cũ không còn in. Đã nhận đủ chất lượng bao nhiêu tờ trong ' +
+                copies + ' tờ? Chỉ in bù phần thiếu. Nếu chưa chắc, bấm Hủy.',
+                session.printStatus === 'failed' ? String(session.da_in || 0) : '');
+            if (value === null) return;
+            if (!/^\d+$/.test(value.trim()) || Number(value) > copies) {
+                setMessage({ type: 'error', text: 'Số tờ không hợp lệ.' });
+                return;
+            }
+            confirmed = Number(value);
+        }
         setPrintingId(`${session.uuid}-${mode}`);
         setMessage(null);
         try {
             await axios.post(`/api/staff/sessions/${session.uuid}/reprint`, {
                 copies,
                 reason: mode,
+                job_id: session.id, revision: session.revision, confirmed,
             });
             setMessage({
                 type: 'success',
-                text: mode === 'extra' ? `Đã gửi lệnh in thêm ${copies} bản.` : 'Đã gửi lệnh in lại miễn phí.',
+                text: mode === 'extra' ? `Đã gửi lệnh in thêm ${copies} bản.` : confirmed === copies ? 'Đã xác nhận đủ tờ.' : 'Đã xếp hàng in bù ' + (copies - confirmed) + ' tờ.',
             });
             fetchSessions();
         } catch (error) {
@@ -132,10 +149,10 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                     ) : (
                         <div className="space-y-3">
                             {sessions.map((session) => {
-                                const isPrinting = printingId?.startsWith(session.uuid);
+                                const isPrinting = printingId?.startsWith(session.uuid) || ['pending', 'waiting'].includes(session.printStatus);
                                 const previewUrl = session.previewUrl || session.finalImageUrl;
                                 return (
-                                    <div key={session.uuid} className="grid grid-cols-[96px_1fr_auto] items-center gap-4 rounded-3xl border border-gray-100 bg-white p-4 shadow-sm">
+                                    <div key={session.id} className="grid grid-cols-[96px_1fr_auto] items-center gap-4 rounded-3xl border border-gray-100 bg-white p-4 shadow-sm">
                                         <button
                                             type="button"
                                             disabled={!previewUrl}
@@ -163,7 +180,7 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                                                 {formatTime(session.createdAt)} · {session.layout || '--'} · {formatMoney(session.amount)} · {paymentLabel[session.paymentMethod] || session.paymentMethod || '--'}
                                             </p>
                                             <p className="mt-1 truncate text-xs font-semibold text-[#5E6B78]" title={session.finalImagePath || ''}>
-                                                File in: {session.finalImagePath || 'Chưa có file local'}
+                                                {session.copies} tờ · Đã gửi {session.da_in || 0} · File in: {session.finalImagePath || 'Chưa có file local'}
                                             </p>
                                             {session.printError && (
                                                 <p className="mt-1 text-xs font-bold text-red-600">{session.printError}</p>
@@ -182,15 +199,15 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                                                 </button>
                                             )}
                                             <button
-                                                disabled={!session.canReprint || isPrinting}
+                                                disabled={(!session.canReprint && session.printStatus !== 'review') || isPrinting}
                                                 onClick={() => reprint(session, 'retry', session.copies || 1)}
                                                 className="inline-flex min-w-36 items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 font-black text-[#7B5E43] hover:bg-gray-50 disabled:opacity-40"
                                             >
                                                 <Printer size={18} />
-                                                In lại do lỗi
+                                                Kiểm tra / in bù
                                             </button>
                                             <button
-                                                disabled={!session.canReprint || isPrinting}
+                                                disabled={!session.canReprint || isPrinting || session.printStatus !== 'sent'}
                                                 onClick={() => {
                                                     setExtraPrintSession(session);
                                                     setExtraCopies('1');

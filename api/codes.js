@@ -152,6 +152,21 @@ async function markCodeUsed(req, res, supabase) {
         return json(res, 400, { success: false, message: 'Mã thanh toán đã hết hạn.' });
     }
 
+    // Chỉ đối chiếu các đơn thuộc đúng lượt. Không nhận yêu cầu hoàn mã từ kiosk.
+    const due = Number(req.body?.due);
+    const checkQr = sessionId && req.body?.check_qr && Number.isSafeInteger(due) && due > 0;
+    const covered = async () => {
+        if (!checkQr) return null;
+        const { data: rows, error: err } = await supabase.from('payments')
+            .select('code,amount,received:raw_payload->transfer->transferAmount')
+            .eq('session_id', sessionId).eq('status', 'paid');
+        if (err) throw err;
+        const paid = rows.map(row => ({ code: row.code, received: Number(row.received) || Number(row.amount) }));
+        return paid.reduce((n, row) => n + row.received, 0) >= due ? paid : null;
+    };
+    const alreadyPaid = await covered();
+    if (alreadyPaid) return json(res, 200, { success: true, paidInstead: alreadyPaid });
+
     const { data, error } = await supabase
         .from('payment_codes')
         .update({ is_used: true, used_at: new Date().toISOString(), used_session_id: sessionId })
@@ -163,6 +178,15 @@ async function markCodeUsed(req, res, supabase) {
     if (error) throw error;
     // 0 dòng khớp = một lượt khác vừa dùng trước (race) -> trả 400 rõ ràng, KHÔNG để 500.
     if (!data) return json(res, 400, { success: false, message: 'Mã thanh toán đã được sử dụng.' });
+    // Chỉ trả lại mã vừa lấy trong request này, trước khi trừ dấu.
+    const late = await covered().catch(() => null);
+    if (late) {
+        const released = await supabase.from('payment_codes')
+            .update({ is_used: false, used_at: null, used_session_id: null })
+            .eq('id', id).eq('is_used', true).eq('used_session_id', sessionId)
+            .eq('used_at', data.used_at).select('id').maybeSingle();
+        if (released.data) return json(res, 200, { success: true, paidInstead: late });
+    }
     // Mã voucher tích điểm SĐT: dùng xong thì thẻ của khách về 0 (dấu chỉ trừ khi mã thật sự được dùng).
     if (data.loyalty_phone) await truDauKhiDungMa(supabase, data, sessionId);
     return json(res, 200, { success: true, code: data });

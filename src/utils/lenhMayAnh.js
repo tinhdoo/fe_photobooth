@@ -34,6 +34,9 @@ export const hoiTrangThaiMayAnh = async (goc, hanMs = 3000) => {
         if (!res.ok) return null;
         const data = await res.json().catch(() => null);
         if (!data || typeof data !== 'object') return null;
+        if (data.ok === false || data.connected === false || data.phien_mo === false || data.frame_fresh === false) {
+            return { mat: true, matGiay: null };
+        }
         if (typeof data.mat === 'boolean') return { mat: data.mat, matGiay: Number.isFinite(Number(data.mat_giay)) ? Number(data.mat_giay) : null };
         if (typeof data.connected === 'boolean') return { mat: !data.connected, matGiay: null };
         return null;

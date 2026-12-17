@@ -12,7 +12,7 @@ const TOI_DA_KHOI_PHUC = 2; // khôi phục xong lại sập ngay -> đừng l�
 // Các trường phiên cần để chạy tiếp (không có ảnh / blob).
 export const TRUONG_LUOT = ['layout', 'printQuantity', 'printPrice', 'giaLuot', 'captureMode', 'source'];
 export const TRUONG_DA_TRA = [
-    'luotThanhToan', 'paymentMethod', 'paymentStatus', 'paymentTotal', 'paymentPaidAmount', 'paymentCode', 'paymentCodeValue',
+    'luotThanhToan', 'printAttemptId', 'paymentMethod', 'paymentStatus', 'paymentTotal', 'paymentPaidAmount', 'paymentCode', 'paymentCodeValue',
     'paymentCodeApplied', 'paymentCodeId', 'paymentCodeLoyalty', 'cashInserted', 'sepayOrderCode', 'sepayOrderCodes',
     'qrPaid', 'tienThua',
 ];
@@ -45,12 +45,29 @@ export function xoaLuotDangDo() {
 export function layLuotDeKhoiPhuc() {
     try {
         const v = JSON.parse(localStorage.getItem(KHOA) || 'null');
-        if (!v || (v.loai !== 'dang_tra' && v.loai !== 'da_tra')) { xoaLuotDangDo(); return null; }
-        if (Date.now() - (v.luc || 0) > HAN_MS || (v.lanKhoiPhuc || 0) >= TOI_DA_KHOI_PHUC) { xoaLuotDangDo(); return null; }
+        if (!v || (v.loai !== 'dang_tra' && v.loai !== 'da_tra' && v.loai !== 'in_them')) { xoaLuotDangDo(); return null; }
+        if (Date.now() - (v.luc || 0) > HAN_MS || (v.loai !== 'in_them' && (v.lanKhoiPhuc || 0) >= TOI_DA_KHOI_PHUC)) { xoaLuotDangDo(); return null; }
         localStorage.setItem(KHOA, JSON.stringify({ ...v, lanKhoiPhuc: (v.lanKhoiPhuc || 0) + 1 }));
         return v;
     } catch {
         xoaLuotDangDo();
         return null;
     }
+}
+
+export function luuInThem(session, trang) {
+    luuLuotDangDo({
+        loai: 'in_them', ma: trang.maLan,
+        phien: { ...layTruong(session, TRUONG_LUOT), paymentStatus: 'completed',
+            paymentCodeLoyalty: session.paymentCodeLoyalty, sessionId: session.sessionId, printedSessionId: session.printedSessionId,
+            inThemKhoiPhuc: trang },
+    });
+}
+
+export function cheDoLuot(step, locked, configured) {
+    return step <= 1 ? configured : locked ?? configured;
+}
+
+export function giuManInThem(trang, isIdleHeld) {
+    return trang?.buoc === 'in' || (trang?.buoc === 'tra' && isIdleHeld());
 }

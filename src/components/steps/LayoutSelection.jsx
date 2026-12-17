@@ -2,8 +2,8 @@ import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { LAYOUTS } from '../../data/layouts';
-import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
-import { getCurrentPricing } from '../../utils/pricing';
+import { ArrowLeft, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
+import { getCurrentPricing, gioVang } from '../../utils/pricing';
 import { docGhiChuBoCuc } from '../../utils/ghiChuBoCuc';
 
 const layoutIconUrls = Object.fromEntries(
@@ -24,6 +24,11 @@ const LayoutSelection = () => {
     }, []);
     const pricing = getCurrentPricing(configs);
     const layoutPrice = isUploadFlow ? pricing.mobile_price : pricing.price;
+    // Đang trong khung giảm giá -> giá ngoài khung gạch ngang + nhãn "Giờ vàng · đến HH:MM".
+    const vang = isUploadFlow ? null : gioVang(configs);
+    const gioHet = vang && (vang.het.getHours() === 0 && vang.het.getMinutes() === 0
+        ? '24:00'
+        : `${String(vang.het.getHours()).padStart(2, '0')}:${String(vang.het.getMinutes()).padStart(2, '0')}`);
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
     const secondaryTextColor = configs?.brand_text_secondary || '#5E6B78';
     const ghiChu = docGhiChuBoCuc(configs?.layout_notes);
@@ -154,9 +159,24 @@ const LayoutSelection = () => {
 
                             <div className="text-center font-serif flex flex-col gap-2">
                                 <h3 className="text-xl lg:text-2xl font-bold" style={{ color: primaryTextColor }}>{layout.name}</h3>
-                                <p className="text-sm font-sans font-medium uppercase tracking-wider whitespace-nowrap" style={{ color: secondaryTextColor }}>
-                                    {layoutPrice.toLocaleString('vi-VN')} VNĐ
-                                </p>
+                                {vang ? (
+                                    <div className="flex flex-col items-center gap-1.5 font-sans">
+                                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#FDE68A] to-[#FBBF24] px-3.5 py-1.5 text-sm font-bold uppercase tracking-wide text-[#78350F] shadow-sm">
+                                            <Clock size={15} strokeWidth={2.5} />
+                                            Giờ vàng · đến {gioHet}
+                                        </span>
+                                        <p className="flex items-baseline justify-center gap-2 whitespace-nowrap">
+                                            <span className="text-base font-medium line-through opacity-60" style={{ color: secondaryTextColor }}>
+                                                {vang.giaCu.toLocaleString('vi-VN')}
+                                            </span>
+                                            <span className="text-xl font-bold text-[#C2410C]">{layoutPrice.toLocaleString('vi-VN')} VNĐ</span>
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <p className="text-sm font-sans font-medium uppercase tracking-wider whitespace-nowrap" style={{ color: secondaryTextColor }}>
+                                        {layoutPrice.toLocaleString('vi-VN')} VNĐ
+                                    </p>
+                                )}
                                 {String(ghiChu[layout.id] || '').trim() && (
                                     <p className="line-clamp-2 text-sm font-sans leading-snug" style={{ color: secondaryTextColor }}>
                                         {String(ghiChu[layout.id]).trim()}

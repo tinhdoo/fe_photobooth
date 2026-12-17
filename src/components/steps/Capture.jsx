@@ -163,10 +163,12 @@ const Capture = () => {
         // là đứng im, không đếm ngược tấm kế. Build production không double-invoke nên máy ngoài
         // quầy không dính, chỉ dính khi chạy npm run dev.
         mountedRef.current = true;
+        const previewCache = xemRef.current;
+        const liveImage = liveViewVisibleRef.current;
         return () => {
             mountedRef.current = false; // chặn các advance/countdown hẹn giờ chạy sau khi rời bước
-            xemRef.current.forEach((v) => { try { URL.revokeObjectURL(v.xem); if (v.o) URL.revokeObjectURL(v.o); } catch { /* bỏ qua */ } });
-            xemRef.current.clear();
+            previewCache.forEach((v) => { try { URL.revokeObjectURL(v.xem); if (v.o) URL.revokeObjectURL(v.o); } catch { /* bỏ qua */ } });
+            previewCache.clear();
             // Gán 1 ảnh GIF 1x1 (data URI) buộc trình duyệt HỦY ngay luồng MJPEG đang stream.
             // Set src='' với MJPEG nhiều khi không ngắt kết nối -> tích tụ tới trần ~6/host -> đơ.
             const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
@@ -178,9 +180,8 @@ const Capture = () => {
                 const r = mediaRecorderRef.current;
                 if (r && r.state !== 'inactive') r.stop();
             } catch (e) { /* ignore */ }
-            try { if (liveViewVisibleRef.current) liveViewVisibleRef.current.src = BLANK; } catch (e) { /* ignore */ }
+            try { if (liveImage) liveImage.src = BLANK; } catch (e) { /* ignore */ }
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const pickVideoMime = () => {
@@ -445,10 +446,12 @@ const Capture = () => {
             if (pollFails === 12) setCameraError('Không tìm thấy máy ảnh. Kiểm tra cáp/kết nối Canon.');
             scheduleNextPoll(Math.min(1000, 150 * pollFails));
         };
+        let pollTarget = null;
         const startPolling = () => {
             if (mode === 'poll' || !alive) return;
             mode = 'poll';
             const el = liveViewVisibleRef.current;
+            pollTarget = el;
             if (el) { el.addEventListener('load', onPollLoad); el.addEventListener('error', onPollError); }
             pollNext();
         };
@@ -488,12 +491,11 @@ const Capture = () => {
             if (reconnectTimer) clearTimeout(reconnectTimer);
             if (pollTimer) clearTimeout(pollTimer);
             if (ws) { try { ws.onclose = null; ws.close(); } catch (e) { /* ignore */ } }
-            const el = liveViewVisibleRef.current;
+            const el = pollTarget;
             if (el) { el.removeEventListener('load', onPollLoad); el.removeEventListener('error', onPollError); }
             if (lastUrl) URL.revokeObjectURL(lastUrl);
         };
         // wsReconnectToken: watchdog bump -> chạy lại effect này = đóng /ws cũ + kết nối lại.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cameraMode, wsReconnectToken]);
 
     // Watchdog live view (canon): phát hiện đứng hình -> hiện overlay + tự phục hồi. Bỏ qua trong
@@ -519,7 +521,6 @@ const Capture = () => {
             setWsReconnectToken((t) => t + 1);
         }, 1000);
         return () => clearInterval(id);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cameraMode]);
 
     useEffect(() => {
@@ -891,14 +892,14 @@ const Capture = () => {
             const hfAbort = setTimeout(() => hfCtrl.abort(), (hfTimeout + 10) * 1000);
             try {
                 console.log("🔥 [Capture] Waiting for Hot Folder photo...");
-                let res;
+                let data;
                 try {
-                    res = await fetch('/api/camera/capture', { method: 'POST', signal: hfCtrl.signal });
+                    const res = await fetch('/api/camera/capture', { method: 'POST', signal: hfCtrl.signal });
+                    data = await res.json();
                 } finally {
                     clearTimeout(hfAbort);
                 }
-                const data = await res.json();
-
+                if (!mountedRef.current) return;
                 if (data.success && data.url) {
                     console.log("🔥 [Capture] Photo detected:", data.url);
                     const url = data.url;
@@ -925,7 +926,7 @@ const Capture = () => {
 
                     scheduleAdvance(count);
                 } else {
-                    throw new Error(data.error || "Hot Folder Timeout");
+                    throw Object.assign(new Error(data.error || 'Không tìm thấy ảnh mới.'), { hotFolder: true });
                 }
 
             } catch (error) {
@@ -934,7 +935,7 @@ const Capture = () => {
                 setIsShooting(false);
                 setFlash(false);
                 const timeout = parseInt(configs.hotfolder_capture_timeout, 10) || 30;
-                setCameraError(`Không tìm thấy ảnh sau ${timeout}s. Vui lòng thử lại.`);
+                setCameraError(error.hotFolder ? error.message : `Không tìm thấy ảnh sau ${timeout}s. Vui lòng thử lại.`);
                 // Reset error after 3s
                 setTimeout(() => setCameraError(null), 3000);
                 if (hetGioRef.current) hetGioSangBuoc();

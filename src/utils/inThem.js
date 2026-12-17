@@ -29,37 +29,46 @@ export function luaChonInThem(configs, layout, laTaiLen, giaLuot = null) {
 const ngu = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /**
- * In lại file in của lượt gốc (backend /api/staff/sessions/<mã>/reprint: cùng file, khổ, kiểu cắt) rồi CHỜ máy in
- * nhận lệnh: hàng đợi in báo 'failed' (hết giấy, lỗi driver) thì ném lỗi để khách thấy và bấm Thử lại — chỉ "đã xếp
- * hàng" thì khách tưởng xong, đi về mà không có ảnh. Quá `choToiDa` vẫn 'pending' (máy in đang in lượt trước) thì coi
- * là đã gửi. `maLan` = mã lần in thêm: gửi lại cùng mã thì backend trả lệnh cũ (trừ khi lệnh cũ đã hỏng).
+ * Dùng lại cùng mã khi kiểm tra lệnh. Chỉ 'sent' xác nhận đã gửi.
+ * Hết hạn chờ không đồng nghĩa lệnh thất bại hay đã in ra giấy.
  */
-export async function guiLenhInThem({ maInGoc, soTo, maLan, choToiDa = 25000 }) {
-    const res = await axios.post(`${API_URL}/api/staff/sessions/${encodeURIComponent(maInGoc)}/reprint`, {
+export async function guiLenhInThem({ maInGoc, soTo, maLan, jobIdCu, choToiDa = 25000 }) {
+    const res = jobIdCu ? { data: { job: { id: jobIdCu } } } : await axios.post(`${API_URL}/api/staff/sessions/${encodeURIComponent(maInGoc)}/reprint`, {
         copies: soTo,
         reason: 'extra',
         attempt_id: maLan,
     }, { timeout: 30000 });
     const jobId = res.data?.job?.id;
-    if (!jobId) return res.data;
+    if (res.data?.job?.status === 'sent') return res.data;
+    if (!jobId) throw new Error('Không nhận được mã lệnh in. Vui lòng nhờ nhân viên kiểm tra.');
     const het = Date.now() + choToiDa;
-    while (Date.now() < het) {
-        await ngu(2000);
-        let job = null;
-        try {
-            const r = await axios.get(`${API_URL}/api/print/jobs`, { params: { limit: 30 }, timeout: 8000 });
-            job = (Array.isArray(r.data) ? r.data : []).find((j) => j && j.id === jobId) || null;
-        } catch {
-            // hỏi trạng thái không được -> hỏi lại vòng sau
+    let job = res.data.job;
+    for (;;) {
+        if (job?.status === 'sent') return { ...res.data, job };
+        if (job?.status === 'review' || job?.status === 'waiting') {
+            const error = new Error('Vui lòng gọi nhân viên kiểm tra lệnh in và số tờ đã nhận.');
+            error.pending = jobId;
+            throw error;
         }
-        if (job?.status === 'sent') return res.data;
         if (job?.status === 'failed') {
             const e = new Error(job.error_message || 'Máy in báo lỗi');
             e.inHong = true;
             throw e;
         }
+        const conLai = het - Date.now();
+        if (conLai <= 0) break;
+        await ngu(Math.min(2000, conLai));
+        if (Date.now() >= het) break;
+        try {
+            const r = await axios.get(`${API_URL}/api/print/jobs`, { params: { id: jobId }, timeout: Math.max(1, Math.min(8000, het - Date.now())) });
+            job = (Array.isArray(r.data) ? r.data : []).find((j) => j && j.id === jobId) || null;
+        } catch {
+            // hỏi trạng thái không được -> hỏi lại vòng sau
+        }
     }
-    return res.data;
+    const error = new Error('Chưa xác nhận được trạng thái lệnh in. Lệnh có thể vẫn đang chờ.');
+    error.pending = jobId;
+    throw error;
 }
 
 // Bản ghi doanh thu in thêm CHỜ GỬI, giữ trong localStorage: trang tải lại (Về trang chủ chỉ chờ 15 s) hay cloud

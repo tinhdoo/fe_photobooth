@@ -5,7 +5,7 @@ import { isSupabaseBrowserConfigured, supabase } from '../services/supabaseClien
 import { API_URL, CLOUD_API_URL } from '../config/api';
 import { guiLaiInThemConKet } from '../utils/inThem';
 import { guiLaiLuotConKet } from '../utils/khoDoanhThu';
-import { layLuotDeKhoiPhuc, layTruong, luuLuotDangDo, xoaLuotDangDo, TRUONG_DA_TRA, TRUONG_LUOT } from '../utils/luotDangDo';
+import { cheDoLuot, layLuotDeKhoiPhuc, layTruong, luuLuotDangDo, xoaLuotDangDo, TRUONG_DA_TRA, TRUONG_LUOT } from '../utils/luotDangDo';
 const WorkflowContext = createContext();
 const isLocalApp = () => typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
 const apiPath = (path) => `${API_URL}${path}`;
@@ -182,6 +182,7 @@ export const WorkflowProvider = ({ children }) => {
     // với đúng mã lượt cũ. Chỉ ở trang booth, không ở trang admin.
     const [khoiPhuc] = useState(() => (typeof window !== 'undefined' && window.location.pathname === '/' ? layLuotDeKhoiPhuc() : null));
     const [currentStep, setCurrentStep] = useState(() => {
+        if (khoiPhuc?.loai === 'in_them') return 7;
         if (khoiPhuc?.loai === 'da_tra') return 3.5;
         if (khoiPhuc?.loai === 'dang_tra') return 3;
         return 1;
@@ -211,7 +212,10 @@ export const WorkflowProvider = ({ children }) => {
     // Đã trả xong mà chưa gửi lệnh in -> cất lượt (tải lại trang giữa chừng thì chụp lại, không phải trả lại). Đã gửi
     // lệnh in -> bỏ: phần còn lại (doanh thu) do kho gửi bù lo, không cho chụp in lại miễn phí.
     useEffect(() => {
-        if (sessionData.printedSessionId) { xoaLuotDangDo(); return; }
+        if (sessionData.printedSessionId) {
+            if (!sessionData.inThemKhoiPhuc) xoaLuotDangDo();
+            return;
+        }
         if (sessionData.paymentStatus !== 'completed') return;
         luuLuotDangDo({
             loai: 'da_tra',
@@ -219,7 +223,7 @@ export const WorkflowProvider = ({ children }) => {
             phien: { ...layTruong(sessionData, TRUONG_LUOT), ...layTruong(sessionData, TRUONG_DA_TRA) },
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [sessionData.paymentStatus, sessionData.printedSessionId]);
+    }, [sessionData.paymentStatus, sessionData.printedSessionId, sessionData.printAttemptId]);
 
 
     // Dynamic Configs
@@ -376,13 +380,20 @@ export const WorkflowProvider = ({ children }) => {
     // Khởi đầu = chế độ xác nhận lần gần nhất, không chờ mạng. Có cloud: đọc BOOTH_MODE_CLOUD, khoá CHỈ ghi từ
     // giá trị cloud trả về. Không dùng BOOTH_MODE: bản trước 0.0.24 ghi khoá đó cả khi gạt tay, có thể còn
     // 'event' -> mở máy lúc chưa tới được cloud là chụp miễn phí. Chưa từng có xác nhận -> Trả phí.
-    const [isEventMode, setIsEventMode] = useState(() => {
+    const [configuredEventMode, setIsEventMode] = useState(() => {
         try {
             return localStorage.getItem(CLOUD_API_URL ? 'BOOTH_MODE_CLOUD' : 'BOOTH_MODE') === 'event';
         } catch {
             return false;
         }
     });
+    // Khóa chế độ từ khi khách rời Welcome cho đến hết lượt.
+    const [modeOfSession, setModeOfSession] = useState(khoiPhuc ? false : null);
+    const isEventMode = cheDoLuot(currentStep, modeOfSession, configuredEventMode);
+    useEffect(() => {
+        if (currentStep <= 1) setModeOfSession(null);
+        else setModeOfSession(old => old ?? configuredEventMode);
+    }, [currentStep, configuredEventMode]);
     // Ảnh thẻ bật RIÊNG từng máy (admin bật ở trang Thiết bị trên cloud; api/devices device_features). Máy tắt thì
     // bỏ luôn màn Chọn chế độ (1.5): Welcome đi thẳng sang Bố cục. Giữ giá trị cloud xác nhận lần gần nhất để mất mạng
     // vẫn đúng; chưa từng xác nhận -> tắt.
@@ -584,7 +595,7 @@ export const WorkflowProvider = ({ children }) => {
     }, []);
 
     const toggleEventMode = () => {
-        const newMode = !isEventMode;
+        const newMode = !configuredEventMode;
         const modeStr = newMode ? 'event' : 'payment';
         setIsEventMode(newMode);
         // Có cloud: cloud quyết định, nút gạt chỉ có tác dụng tới nhịp tim kế -> KHÔNG ghi BOOTH_MODE,
@@ -727,7 +738,7 @@ export const WorkflowProvider = ({ children }) => {
 
     // Start timer when payment is completed — read configs fresh at this moment
     useEffect(() => {
-        if (sessionData.paymentStatus === 'completed' && !isSessionActive) {
+        if (sessionData.paymentStatus === 'completed' && !sessionData.inThemKhoiPhuc && !isSessionActive) {
             batDauDongHo(); // số giây từng chặng đọc lúc vào chặng đó (cấu hình mới nhất)
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps

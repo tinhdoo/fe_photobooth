@@ -1,3 +1,4 @@
+import { giuManInThem, luuInThem, xoaLuotDangDo } from '../../utils/luotDangDo';
 import { useEffect, useRef, useState } from 'react';
 import QRCodeStyling from 'qr-code-styling';
 import { QrCode, Printer, Loader2, CheckCircle2, AlertTriangle, ArrowLeft } from 'lucide-react';
@@ -10,7 +11,7 @@ import { guiRemote } from '../../remote/remoteBooth';
 import TichDiemKetQua from '../tichDiem/TichDiemKetQua';
 
 const AUTO_HOME_MS = 5 * 60 * 1000; // 5 phút không ai chạm
-const TRAN_MS = 15 * 60 * 1000; // trần tuyệt đối ở màn QR / màn lỗi (màn cảm ứng chạm ma vẫn về trang chủ)
+const TRAN_MS = 15 * 60 * 1000; // trần ở màn QR (màn cảm ứng chạm ma vẫn về trang chủ)
 const formatVnd = (n) => `${Number(n || 0).toLocaleString('vi-VN')} VNĐ`;
 const taoMa = () => (window.crypto?.randomUUID
     ? window.crypto.randomUUID()
@@ -30,7 +31,11 @@ const Result = () => {
     // maLan sinh lúc VÀO màn trả tiền: đơn chuyển khoản mang mã này (không mang mã album gốc), nên Doanh thu ghép đơn
     // vào đúng lần in thêm, hoặc hiện thành dòng QR riêng nếu bản ghi in thêm chưa lên — không lẫn vào lượt gốc.
     // Chỉ khi lượt này đã trả tiền và đã in (chế độ Sự kiện không thu tiền -> ẩn, nhân viên in thêm ở bảng nhân viên).
-    const [inThem, setInThem] = useState(null);
+    const [inThem, setInThem] = useState(() => {
+        const saved = sessionData.inThemKhoiPhuc;
+        if (saved?.buoc !== 'in') return saved || null;
+        return { ...saved, loi: saved.loi || 'Đã phục hồi lượt in thêm. Vui lòng kiểm tra lệnh cũ.' };
+    });
     const [daInThem, setDaInThem] = useState(null); // số tờ vừa in thêm -> báo trên màn QR
     const coInThem = !isEventMode && sessionData.paymentStatus === 'completed' && !!sessionData.printedSessionId;
     const luaChon = luaChonInThem(configs, sessionData.layout, sessionData.source === 'upload', sessionData.giaLuot);
@@ -78,8 +83,7 @@ const Result = () => {
 
     // Tự VỀ TRANG CHỦ khi 5 phút không ai chạm (khách quét xong bỏ đi mà KHÔNG bấm nút) -> giải phóng booth cho khách
     // sau + để máy ảnh về nghỉ. KHÔNG về khi đang gửi lệnh in thêm, hoặc khách đang trả tiền in thêm dở (đã nhét tiền,
-    // đơn chuyển khoản còn hạn — Payment báo qua setIdleHold). Màn lỗi in thêm thì VẪN về (khách bỏ đi thì booth không
-    // đứng mãi ở màn lỗi; tiền đã ghi Doanh thu). Ở màn QR / màn lỗi còn trần 15 phút kể cả có người chạm.
+    // đơn chuyển khoản còn hạn). Lệnh in thêm đã trả tiền cần giữ màn hình đến khi xử lý xong.
     // Deps [] (mount 1 lần): resetSession đổi tham chiếu mỗi giây (đồng hồ phiên); closure cũ vẫn đúng vì nó đọc
     // pendingMediaUpload ở cấp module.
     useEffect(() => {
@@ -91,10 +95,10 @@ const Result = () => {
         let daVe = false;
         const t = setInterval(() => {
             const dang = inThemRef.current;
-            const giu = (dang?.buoc === 'in' && !dang.loi) || (dang?.buoc === 'tra' && isIdleHeld());
+            const giu = giuManInThem(dang, isIdleHeld);
             if (giu) lanCuoi = Date.now();
             // Trần chỉ tính khi khách không ở giữa luồng in thêm (chọn / trả tiền / đang in).
-            if (dang && !dang.loi) tuLuc = Date.now();
+            if (giu || (dang && !dang.loi)) tuLuc = Date.now();
             if (!daVe && (Date.now() - lanCuoi > AUTO_HOME_MS || Date.now() - tuLuc > TRAN_MS)) {
                 daVe = true;
                 resetSession();
@@ -112,16 +116,21 @@ const Result = () => {
     const batDauIn = async (trang) => {
         if (dangInRef.current) return;
         dangInRef.current = true;
-        setInThem({ ...trang, buoc: 'in', loi: null });
+        const current = { ...trang, buoc: 'in', loi: null };
+        luuInThem(sessionData, current);
+        setInThem(current);
         try {
-            await guiLenhInThem({ maInGoc: sessionData.printedSessionId, soTo: trang.lua.soTo, maLan: trang.maLan });
+            await guiLenhInThem({ maInGoc: sessionData.printedSessionId, soTo: trang.lua.soTo, maLan: trang.maLan, jobIdCu: trang.pending });
         } catch (e) {
             const msg = e.response?.data?.error || e.message || 'không rõ';
-            setInThem({ ...trang, buoc: 'in', loi: msg });
+            const failed = { ...current, loi: msg, pending: e.pending || null };
+            luuInThem(sessionData, failed);
+            setInThem(failed);
             return;
         } finally {
             dangInRef.current = false;
         }
+        xoaLuotDangDo();
         setDaInThem(trang.lua.soLuong);
         setInThem(null);
     };
@@ -130,6 +139,7 @@ const Result = () => {
         const dang = inThemRef.current;
         if (!dang?.lua || !dang.maLan) return;
         const trang = { lua: dang.lua, thanhToan, maLan: dang.maLan };
+        luuInThem(sessionData, { ...trang, buoc: 'in' });
         // Ghi doanh thu NGAY khi đã nhận tiền (kể cả nếu máy in lỗi): tiền khách trả phải có trên trang Doanh thu.
         themViecNen(ghiLuotInThem({
             maLan: trang.maLan,
@@ -150,8 +160,9 @@ const Result = () => {
                     soTien: inThem.lua.soTien,
                     soLuong: inThem.lua.soLuong,
                     maLan: inThem.maLan,
+                    trang: inThem,
                     onXong: traXong,
-                    onQuayLai: () => setInThem({ buoc: 'chon' }),
+                    onQuayLai: () => { xoaLuotDangDo(); setInThem({ buoc: 'chon' }); },
                 }}
             />
         );
@@ -192,7 +203,11 @@ const Result = () => {
                 </div>
                 <button
                     type="button"
-                    onClick={() => setInThem({ buoc: 'tra', lua, maLan: taoMa() })}
+                    onClick={() => {
+                        const trang = { buoc: 'tra', lua, maLan: taoMa() };
+                        luuInThem(sessionData, trang);
+                        setInThem(trang);
+                    }}
                     className="rounded-full bg-[#D5B895] px-12 py-4 text-xl font-bold text-white shadow-lg active:scale-95"
                 >
                     Thanh toán
@@ -208,10 +223,10 @@ const Result = () => {
                     {inThem.loi ? (
                         <>
                             <AlertTriangle size={56} className="text-amber-500" />
-                            <h2 className="text-3xl font-bold" style={{ color: primaryTextColor }}>Chưa in thêm được</h2>
+                            <h2 className="text-3xl font-bold" style={{ color: primaryTextColor }}>{inThem.pending ? 'Chưa xác nhận được lệnh in' : 'Chưa in thêm được'}</h2>
                             <p className="text-lg" style={{ color: secondaryTextColor }}>
                                 Bạn đã thanh toán {formatVnd(inThem.thanhToan.amount)}. Máy in báo: {inThem.loi}
-                                <br />Bấm Thử lại, hoặc nhờ nhân viên hỗ trợ.
+                                <br />{inThem.pending ? 'Kiểm tra lại lệnh cũ hoặc nhờ nhân viên hỗ trợ.' : 'Bấm Thử lại, hoặc nhờ nhân viên hỗ trợ.'}
                             </p>
                             <div className="flex w-full gap-3">
                                 <button
@@ -219,7 +234,7 @@ const Result = () => {
                                     onClick={() => batDauIn(inThem)}
                                     className="flex-1 rounded-xl bg-[#D5B895] py-4 text-xl font-bold text-white shadow-lg active:scale-95"
                                 >
-                                    Thử lại
+                                    {inThem.pending ? 'Kiểm tra lại' : 'Thử lại'}
                                 </button>
                                 <button
                                     type="button"
@@ -289,7 +304,7 @@ const Result = () => {
                     <div className="flex min-w-0 flex-1 flex-col gap-3">
                         {daInThem && (
                             <p className="flex items-center justify-center gap-2 text-lg font-bold text-green-700">
-                                <CheckCircle2 size={22} /> Đã in thêm {daInThem} bản
+                                <CheckCircle2 size={22} /> Đã gửi lệnh in thêm {daInThem} bản
                             </p>
                         )}
                         {coTichDiem && (

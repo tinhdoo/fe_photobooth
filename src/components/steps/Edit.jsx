@@ -1,3 +1,4 @@
+import { acceptedJob, requireJob, printImage, withDeadline } from '../../utils/printGuard';
 import { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react';
 import { motion } from 'framer-motion';
 import { useWorkflow, setPendingMediaUpload } from '../../context/WorkflowContext';
@@ -863,9 +864,9 @@ const Edit = () => {
     const wasPrintQueued = async (sessionId) => {
         if (!sessionId) return false;
         try {
-            const res = await axios.get(`${API_URL}/api/print/jobs`, { params: { limit: 30 }, timeout: 8000 });
+            const res = await axios.get(`${API_URL}/api/print/jobs`, { params: { session_id: sessionId }, timeout: 8000 });
             // Job 'failed' (không thấy máy in...) = CHƯA in -> để khách in lại (backend cho phép).
-            return (Array.isArray(res.data) ? res.data : []).some((j) => j && j.session_uuid === sessionId && j.status !== 'failed');
+            return (Array.isArray(res.data) ? res.data : []).some((j) => acceptedJob(j, sessionId));
         } catch {
             return false; // không hỏi được -> coi như chưa in, để khách còn cơ hội in lại
         }
@@ -985,7 +986,7 @@ const Edit = () => {
             // request cũ còn chạy ngầm + request mới = 2 tấm. Mã giữ trong sessionData (không phải ref của màn
             // này) để sống qua Quay lại / Chụp lại rồi vào lại; lượt khách mới (resetSession tải lại trang) mới
             // có mã mới.
-            let maLanIn = sessionData.printAttemptId;
+            let maLanIn = sessionData.printAttemptId || sessionData.luotThanhToan;
             if (!maLanIn) {
                 maLanIn = genUuid();
                 updateSessionData('printAttemptId', maLanIn);
@@ -1035,27 +1036,17 @@ const Edit = () => {
 
             // Helper to load image securely
             const imageCache = new Map();
-            const loadImage = (src) => new Promise((resolve) => {
-                if (!src) {
-                    resolve(null);
-                    return;
-                }
-                if (imageCache.has(src)) {
-                    imageCache.get(src).then(resolve);
-                    return;
-                }
-                const img = new Image();
-                img.crossOrigin = 'anonymous'; // CRITICAL for toBlob
-                img.onload = () => resolve(img);
-                img.onerror = () => { console.warn("Load failed", src); resolve(null); };
-                img.src = src;
-            });
             const cachedLoadImage = (src) => {
-                if (!imageCache.has(src)) imageCache.set(src, loadImage(src));
+                if (!imageCache.has(src)) imageCache.set(src, printImage(src));
                 return imageCache.get(src);
             };
 
             const photosToDraw = filteredPhotos.length > 0 ? filteredPhotos : photos;
+            if (!photosToDraw.length) throw new Error('Không có ảnh để in.');
+            const frame = selectedFrameRef.current;
+            if (frame?.url && frame.layout && frame.name && !frameConfigRef.current?.boxes?.length) {
+                throw new Error('Chưa tải được vị trí các ô ảnh. Hãy chọn lại khung.');
+            }
             const preloadSources = new Set(photosToDraw.filter(Boolean));
             if (selectedFrame.url || selectedFrame.image) preloadSources.add(selectedFrame.url || selectedFrame.image);
             await Promise.all(Array.from(preloadSources).map(cachedLoadImage));
@@ -1075,7 +1066,7 @@ const Edit = () => {
 
                         const photoSrc = photosToDraw[targetIdx];
                         const position = photoPositions[targetIdx] || { x: 0.5, y: 0.5 }; // Get position per photo
-                        if (!photoSrc) continue;
+                        if (!photoSrc) throw new Error('Thiếu ảnh trong khung đã chọn.');
 
                         const img = await cachedLoadImage(photoSrc);
                         if (img) {
@@ -1133,7 +1124,7 @@ const Edit = () => {
 
                     for (let i = 0; i < (cols * rows); i++) {
                         const mappedIndex = i % (photosToDraw.length || 1);
-                        if (!photosToDraw[mappedIndex]) continue;
+                        if (!photosToDraw[mappedIndex]) throw new Error('Thiếu ảnh trong ô in.');
                         const img = await cachedLoadImage(photosToDraw[mappedIndex]);
                         const position = photoPositions[mappedIndex] || { x: 0.5, y: 0.5 };
 
@@ -1225,14 +1216,17 @@ const Edit = () => {
                         cornersDotOptions: { type: "dot", color: "#000000" },
                         backgroundOptions: { color: "#ffffff" }
                     });
-                    const buffer = await qrCode.getRawData("png");
+                    const buffer = await withDeadline(qrCode.getRawData("png"), 'Tạo QR');
                     const qrDataUrl = URL.createObjectURL(buffer);
-                    const qrImg = await cachedLoadImage(qrDataUrl);
-                    if (qrImg) {
+                    try {
+                        const qrImg = await cachedLoadImage(qrDataUrl);
                         baseCtx.drawImage(qrImg, qrX, qrY, qrW, qrW);
+                    } finally {
+                        URL.revokeObjectURL(qrDataUrl);
                     }
-                    URL.revokeObjectURL(qrDataUrl);
-                } catch (e) { console.warn("QR Gen failed", e); }
+                } catch (cause) {
+                    throw new Error('Không thể tạo QR cho ảnh in.', { cause });
+                }
             }
 
             // Draw date on baseCanvas for print
@@ -1246,7 +1240,8 @@ const Edit = () => {
             // Màu in giờ được áp ở BACKEND lúc gửi máy in (đọc config mới nhất mỗi lần) -> in
             // lại cũng theo slider hiện tại, màu KHÔNG bị đóng băng vào file. Ở đây gửi ảnh in
             // GIỮ MÀU GỐC.
-            const printBlob = await canvasToBlob(printCanvas, 'image/png');
+            const printBlob = await withDeadline(canvasToBlob(printCanvas, 'image/png'), 'Xuất ảnh in');
+            if (!printBlob?.size) throw new Error('Ảnh in rỗng.');
             ghiThoiGian('ghep', performance.now() - batDauIn);
 
             // === IN TRƯỚC, UPLOAD CLOUD SAU ===
@@ -1263,6 +1258,7 @@ const Edit = () => {
                 try {
                     const xongGuiIn = batDauDo('gui_in');
                     const printResult = await sendToPrinter(printBlob, printerCopies, { printMode, cutMode, sessionId });
+                    requireJob(printResult?.job, sessionId);
                     xongGuiIn();
                     console.log('Print job queued:', printResult);
                     // Đánh dấu ĐÃ IN cho phiên này (sống qua remount Edit, chỉ reset khi reload) -> mọi
@@ -1271,7 +1267,7 @@ const Edit = () => {
                 } catch (printError) {
                     // Không có response (timeout / rớt kết nối) -> lệnh in có thể ĐÃ được nhận và
                     // đang chạy. Xác minh trước khi báo lỗi, tránh in ra tấm thứ hai khi bấm In lại.
-                    const noResponse = !printError.response;
+                    const noResponse = !printError.response && !printError.unconfirmed;
                     if (noResponse && await wasPrintQueued(sessionId)) {
                         console.warn('Print request timed out but job IS queued -> coi nhu da in:', sessionId);
                         updateSessionData('printedSessionId', sessionId);
@@ -1483,6 +1479,7 @@ const Edit = () => {
         } catch (error) {
             console.error("Print logic failed:", error);
             ghiLoi('ghep_loi', error?.message);
+            setErrorDialog({ show: true, title: 'Không thể hoàn tất ảnh', message: error.message });
             setIsUploading(false);
         }
     };

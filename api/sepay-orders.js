@@ -18,13 +18,17 @@ async function getOrderStatus(req, res) {
 
     const { data, error } = await getSupabaseAdmin()
         .from('payments')
-        .select('code, status, paid_at')
+        .select('code, status, paid_at, raw_payload')
         .eq('code', code)
         .maybeSingle();
     if (error) throw error;
     res.setHeader('Cache-Control', 'no-store');
     if (!data) return json(res, 404, { error: 'Payment not found' });
-    return json(res, 200, { code: data.code, status: data.status, paid_at: data.paid_at });
+    const received = Number(data.raw_payload?.transfer?.transferAmount);
+    return json(res, 200, {
+        code: data.code, status: data.status, paid_at: data.paid_at,
+        received: data.status === 'paid' && Number.isSafeInteger(received) && received > 0 ? received : null,
+    });
 }
 
 export default async function handler(req, res) {

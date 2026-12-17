@@ -353,7 +353,7 @@ function bufferBefore(iso, ms = 24 * 60 * 60 * 1000) {
     return Number.isNaN(t) ? '' : new Date(t - ms).toISOString();
 }
 
-async function listPaymentTransactions(supabase, startDate = '', endDate = '') {
+export async function listPaymentTransactions(supabase, startDate = '', endDate = '') {
     // txDate payment = paid_at || created_at. Lọc created_at (luôn có) với đệm 1 ngày cận dưới ->
     // giảm mạnh số dòng phải nạp mà KHÔNG sót doanh thu (inRange chốt lại chính xác sau).
     const startBuf = bufferBefore(startDate);
@@ -361,7 +361,7 @@ async function listPaymentTransactions(supabase, startDate = '', endDate = '') {
         let q = supabase
             .from('payments')
             // Không select('*'): raw_payload còn giữ cả nội dung chuyển khoản SePay, ở đây chỉ cần device_id.
-            .select('id, session_id, code, amount, status, paid_at, created_at, device_id:raw_payload->device_id')
+            .select('id, session_id, code, amount, status, paid_at, created_at, received:raw_payload->transfer->transferAmount, device_id:raw_payload->device_id')
             .eq('status', 'paid');
         if (startBuf) q = q.gte('created_at', startBuf);
         if (endDate) q = q.lte('created_at', endDate);
@@ -376,6 +376,8 @@ async function listPaymentTransactions(supabase, startDate = '', endDate = '') {
             id: payment.session_id || payment.id,
             code: payment.code,
             value: toNumber(payment.amount),
+            qr_paid: toNumber(payment.received) || toNumber(payment.amount),
+            tien_thua: Math.max(0, toNumber(payment.received) - toNumber(payment.amount)),
             status: payment.status,
             used_at: payment.paid_at || payment.created_at,
             created_at: payment.created_at,
@@ -481,7 +483,7 @@ async function hideBooth(supabase, deviceId) {
     return existing;
 }
 
-function mergeTransactions(payments, dbSessions, storageSessions) {
+export function mergeTransactions(payments, dbSessions, storageSessions) {
     const bySession = new Map();
     const bySepayCode = new Map(); // gộp session<->payment theo mã QR khi id lệch nhau
     const merged = [];
@@ -494,6 +496,7 @@ function mergeTransactions(payments, dbSessions, storageSessions) {
         (tx.sepay_order_codes || []).forEach((code) => bySepayCode.set(String(code), key));
     });
 
+    const receivedBySession = new Map();
     payments.forEach((payment) => {
         // Khớp trực tiếp theo id; nếu trượt thì khớp theo mã SePay (uuid session được tạo
         // muộn hơn session_id của order nên id thường lệch cho cùng một giao dịch).
@@ -504,8 +507,12 @@ function mergeTransactions(payments, dbSessions, storageSessions) {
         const sessionTx = sessionKey ? bySession.get(sessionKey) : null;
         if (sessionTx) {
             const sepayCode = sessionTx.sepay_order_code || payment.sepay_order_code;
+            const received = (receivedBySession.get(sessionKey) || 0) + (payment.qr_paid || payment.value);
+            receivedBySession.set(sessionKey, received);
+            const extra = received + toNumber(sessionTx.cash_inserted) + toNumber(sessionTx.payment_code_applied) - toNumber(sessionTx.value);
             bySession.set(sessionKey, {
                 ...sessionTx,
+                tien_thua: Math.max(0, extra, toNumber(sessionTx.tien_thua)),
                 sepay_order_code: sepayCode,
                 status: payment.status || sessionTx.status, // phản ánh đã thanh toán
                 detail_label: detailLabel(sessionTx.payment_method, sessionTx.payment_code, sepayCode),

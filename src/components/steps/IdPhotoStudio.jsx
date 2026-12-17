@@ -1,3 +1,4 @@
+import { acceptedJob, requireJob, withDeadline } from '../../utils/printGuard';
 // IdPhotoStudio.jsx — BƯỚC 8, chỉ có trong luồng ảnh thẻ ("Ảnh thẻ của bạn").
 // Hai bước trong cùng một màn (mỗi lúc khách chỉ làm một việc — dễ hiểu trên máy cảm ứng):
 //   1. Chỉnh ảnh: chọn tấm ưng nhất, màu nền, chỉnh mặt (Làm đẹp / Gương mặt / Xoá mụn — cùng bộ máy với bước 5.5,
@@ -402,8 +403,8 @@ const IdPhotoStudio = () => {
     // in trước khi báo lỗi (cùng cách Edit.jsx), kẻo khách bấm In lại ra tấm thứ hai.
     const daXepHangIn = async (ma) => {
         try {
-            const res = await axios.get(`${API_URL}/api/print/jobs`, { params: { limit: 30 }, timeout: 8000 });
-            return (Array.isArray(res.data) ? res.data : []).some((j) => j && j.session_uuid === ma && j.status !== 'failed');
+            const res = await axios.get(`${API_URL}/api/print/jobs`, { params: { session_id: ma }, timeout: 8000 });
+            return (Array.isArray(res.data) ? res.data : []).some((j) => acceptedJob(j, ma));
         } catch {
             return false;
         }
@@ -416,13 +417,12 @@ const IdPhotoStudio = () => {
         dangInRef.current = true;
         setDangIn(true);
         try {
-            // Khung chưa tải xong thì chờ thêm chút; vẫn hỏng thì in tờ trắng (khách đã trả tiền, không kẹt ở đây).
             const k = latestRef.current.khung;
-            const kAnh = k?.url ? await coHan(anhKhung(k), HAN_TAI_KHUNG_MS, 'Tải khung').catch(() => null) : null;
+            const kAnh = k?.url ? await coHan(anhKhung(k), HAN_TAI_KHUNG_MS, 'Tải khung') : null;
             const to = dungToAnhThe(cell, oCua(k), kAnh);
             // Mã lần in giữ trong sessionData: bấm In lại sau lỗi / quá giờ vẫn dùng mã cũ -> backend thấy mã đã có
             // lệnh chưa lỗi thì trả lại lệnh đó, không in tấm thứ hai (0.0.24). Cũng là mã album trong QR.
-            let maLanIn = sessionData.printedSessionId || sessionData.printAttemptId;
+            let maLanIn = sessionData.printedSessionId || sessionData.printAttemptId || sessionData.luotThanhToan;
             if (!maLanIn) {
                 maLanIn = taoMa();
                 updateSessionData('printAttemptId', maLanIn);
@@ -448,7 +448,8 @@ const IdPhotoStudio = () => {
     };
 
     const guiLenhIn = async (to, k, maLanIn) => {
-        const blob = await new Promise((ok) => to.toBlob(ok, 'image/png'));
+        const blob = await withDeadline(new Promise(ok => to.toBlob(ok, 'image/png')), 'Xuất ảnh thẻ');
+        if (!blob?.size) throw new Error('Ảnh thẻ rỗng.');
         const fd = new FormData();
         fd.append('file', blob, 'TomatoPhotobooth_anhthe.png');
         fd.append('copies', String(Math.max(1, parseInt(sessionData.printQuantity, 10) || 1)));
@@ -457,9 +458,10 @@ const IdPhotoStudio = () => {
         fd.append('session_id', maLanIn);
 
         try {
-            await axios.post(`${API_URL}/api/print`, fd, { timeout: 60000 });
+            const response = await axios.post(`${API_URL}/api/print`, fd, { timeout: 60000 });
+            requireJob(response.data?.job, maLanIn);
         } catch (e) {
-            if (!e.response && await daXepHangIn(maLanIn)) return;
+            if (!e.response && !e.unconfirmed && await daXepHangIn(maLanIn)) return;
             throw e;
         }
     };
