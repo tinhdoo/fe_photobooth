@@ -10,6 +10,7 @@ import { LAYOUTS } from '../../data/layouts';
 import { getDeviceId } from '../../utils/deviceId';
 import { batDauDo, chotDoMuot, daGuiDoMuot, ghiLoi, ghiThoiGian } from '../../utils/doMuot';
 import { catLuotCho, xoaLuotCho } from '../../utils/khoDoanhThu';
+import { vuaGioiHan, thuLai } from '../../utils/guiAnh';
 
 // Cấu hình URL API — dùng chung từ config/api
 import { API_URL, CLOUD_API_URL, FRAME_API_URL } from '../../config/api';
@@ -215,6 +216,11 @@ const DraggablePhotoSlot = memo(({ photo, box, index, position, onUpdatePosition
     );
 });
 
+// Không khung: nền trắng, ảnh xếp lưới của bố cục. Dùng khi không khung nào tải được.
+const KHUNG_TRON = { id: 'none', name: 'None', color: '#ffffff', image: null };
+// Cấu hình khung có ít nhất một ô ảnh.
+const coO = (cfg) => Array.isArray(cfg?.boxes) && cfg.boxes.some((b) => b && b.type !== 'qr');
+
 const Edit = () => {
     const { nextStep, prevStep, resetSession, sessionData, updateSessionData, isSessionActive, timeLeft, timedOut, configs, photoEditOn } = useWorkflow();
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
@@ -359,7 +365,7 @@ const Edit = () => {
     // Đã tải xong danh sách frame + áp frame mặc định chưa? Dùng để CHẶN nút In cho tới lúc đó,
     // tránh race "chụp xong ấn in luôn" khi selectedFrame còn = 'none' -> in/album mất frame.
     const [framesLoaded, setFramesLoaded] = useState(false);
-    const [selectedFrame, setSelectedFrame] = useState({ id: 'none', name: 'None', color: '#ffffff', image: null });
+    const [selectedFrame, setSelectedFrame] = useState(KHUNG_TRON);
     const selectedFrameRef = useRef(selectedFrame);
     // Cache config (boxes) theo frameId để đổi frame không phải fetch lại mỗi lần -> hết delay
     const frameConfigCacheRef = useRef(new Map());
@@ -443,18 +449,22 @@ const Edit = () => {
                 const layoutId = layout.id || 'strip_4';
                 // Có hạn: không trả lời thì framesLoaded không bao giờ bật -> nút In khoá mãi (0.0.24b).
                 const res = await axios.get(`${FRAME_API_URL}/api/frames`, { params: { layout: layoutId }, timeout: 15000 });
-                const allFrames = res.data || [];
+                // has_config === false: khung admin mới tải lên, chưa đặt ô ảnh (cloud cũ không trả trường này).
+                const allFrames = (Array.isArray(res.data) ? res.data : []).filter((f) => f.has_config !== false);
                 setFrames(allFrames);
 
-                // Prefetch config + preload ảnh cho TẤT CẢ frame (chạy nền) -> đổi frame về sau là tức thì
-                allFrames.forEach((f) => {
+                // Prefetch config + preload ảnh cho TẤT CẢ frame (chạy nền) -> đổi frame về sau là tức thì. Chạy SAU khi khung mặc định đã
+                // có ô ảnh (hoặc 1,5 s): dồn mấy chục lượt tải cùng lúc thì chính khung đầu lên chậm, nút In mở chậm theo.
+                let daTaiTruoc = false;
+                const taiTruoc = () => { if (daTaiTruoc) return; daTaiTruoc = true; allFrames.forEach((f) => {
                     if (f.url) { const im = new Image(); im.src = f.url; } // warm cache ảnh frame
                     if (f.url && f.layout && f.name && !frameConfigCacheRef.current.has(f.id)) {
                         axios.get(`${FRAME_API_URL}/api/frames`, { params: { layout: f.layout, name: f.name, resource: 'config' }, timeout: 8000 })
-                            .then((cfgRes) => { if (cfgRes.data) frameConfigCacheRef.current.set(f.id, cfgRes.data); })
+                            .then((cfgRes) => { if (coO(cfgRes.data)) frameConfigCacheRef.current.set(f.id, cfgRes.data); })
                             .catch(() => {});
                     }
-                });
+                }); };
+                setTimeout(taiTruoc, 1500);
 
                 if (allFrames.length > 0) {
                     // Danh sách tải LẠI giữa lượt (admin sửa khung -> frame_revision đổi): giữ khung khách đang
@@ -466,7 +476,22 @@ const Edit = () => {
                         : null;
                     // CHỜ áp xong frame mặc định (gồm cả config ô) rồi mới cho phép In -> ảnh in
                     // luôn có frame dù khách bấm in ngay.
-                    await handleSelectFrame(conKhung || allFrames[0]);
+                    // Khung không đọc được ô ảnh thì thử khung kế, hết thì in không khung: khách đã trả tiền phải in được.
+                    const han = Date.now() + 12000;
+                    let duoc = false;
+                    let vuaDat = null;
+                    // Trong lúc chờ, khách đã tự chạm khung khác -> giữ khung của khách, thôi thử.
+                    const khachDaChon = () => vuaDat && selectedFrameRef.current?.id !== vuaDat.id;
+                    for (const f of [conKhung, ...allFrames.filter((k) => k !== conKhung)].filter(Boolean).slice(0, 4)) {
+                        vuaDat = f;
+                        duoc = await handleSelectFrame(f);
+                        taiTruoc();
+                        if (duoc || khachDaChon() || Date.now() > han) break;
+                    }
+                    if (!duoc && !khachDaChon()) {
+                        ghiLoi('khung_loi', 'Không đọc được ô ảnh của khung nào, in không khung');
+                        await handleSelectFrame(KHUNG_TRON);
+                    }
                 }
             } catch (error) {
                 console.error("Error fetching frames:", error);
@@ -681,6 +706,7 @@ const Edit = () => {
 
     // 4. Auto Complete on Timeout (Modified to include offsets if we want auto-print? No, user is idle)
     const isPrintingRef = useRef(false);
+    const daThuLaiGhepRef = useRef(false); // ghép ảnh lỗi lúc tự in: đã thử lại với đúng khung một lần
     useEffect(() => {
         // CHỜ khung load + áp XONG (framesLoaded chỉ = true SAU khi mount đã await chọn frame[0] +
         // áp config ô). In trước lúc này -> khung/ô chưa áp -> layout HỎNG/LỆCH Ô (đã gặp ở mini-special
@@ -695,16 +721,37 @@ const Edit = () => {
             // (fetch lỗi/chậm) -> tải lại + chờ áp trước khi in. Nếu không, drawComposite rơi vào lưới
             // mặc định trong khi vẫn phủ ảnh khung -> ảnh LỆCH Ô như khách phản ánh khi hết giờ.
             const f = selectedFrameRef.current;
-            const needConfig = f && f.url && f.layout && f.name && !(frameConfigRef.current?.boxes?.length);
+            const needConfig = f && f.url && f.layout && f.name && !coO(frameConfigRef.current);
+            let duoc = true;
             if (needConfig) {
-                try { await handleSelectFrame(f); } catch { /* thất bại -> vẫn in bản hiện có */ }
+                duoc = await handleSelectFrame(f);
                 await new Promise((r) => setTimeout(r, 200)); // chờ state/ref commit
             }
-            handlePrint();
+            handlePrintRef.current({ tuDong: true, khongKhung: !duoc });
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [timedOut, framesLoaded, isFiltering, dangTaiKhung]);
 
+
+    // Hết giờ mà chưa in được (máy in tắt, backend bận...) và 45 giây không ai chạm: tự thử lại, lặp tới khi in được. Dùng lại
+    // đúng mã lượt nên backend không in trùng. KHÔNG dựa vào hộp thoại lỗi: khách bấm "Đã hiểu" rồi bỏ đi thì booth đứng mãi ở
+    // đây, máy in sửa xong cũng không in. Đang bận / đã in / khách đang thao tác thì tính lại từ đầu.
+    const chuaInRef = useRef(false);
+    chuaInRef.current = framesLoaded && !isUploading && !isFiltering && !dangTaiKhung && !errorDialog.daIn && !sessionData.printedSessionId;
+    useEffect(() => {
+        if (!timedOut) return undefined;
+        let moc = Date.now();
+        const cham = () => { moc = Date.now(); };
+        window.addEventListener('pointerdown', cham, { capture: true, passive: true });
+        const t = setInterval(() => {
+            if (!chuaInRef.current) { moc = Date.now(); return; }
+            if (Date.now() - moc < 45 * 1000) return;
+            moc = Date.now();
+            setErrorDialog({ show: false, title: '', message: '' });
+            handlePrintRef.current({ tuDong: true });
+        }, 1000);
+        return () => { clearInterval(t); window.removeEventListener('pointerdown', cham, { capture: true }); };
+    }, [timedOut]);
 
     // Lỗi lưu ảnh SAU khi đã in mà không ai bấm gì (khách đã cầm ảnh đi) -> 2 phút sau tự về trang chủ,
     // không để booth đứng ở hộp thoại lỗi. Deps chỉ cờ hộp thoại: resetSession đổi tham chiếu mỗi giây
@@ -727,7 +774,7 @@ const Edit = () => {
         // Frame màu trơn / none -> không có config layout
         if (!(frame.url && frame.layout && frame.name)) {
             setFrameConfig({ boxes: [] });
-            return;
+            return true;
         }
 
         const cache = frameConfigCacheRef.current;
@@ -735,7 +782,7 @@ const Edit = () => {
         // Đã có config trong cache -> áp ngay, KHÔNG clear (tránh nhấp nháy) và KHÔNG fetch
         if (cache.has(frame.id)) {
             setFrameConfig(cache.get(frame.id) || { boxes: [] });
-            return;
+            return true;
         }
 
         // Lần đầu của frame này: clear tạm rồi fetch + cache lại
@@ -747,14 +794,18 @@ const Edit = () => {
                 // Không trả lời -> "Đang tải khung..." khoá nút In mãi (0.0.24b). Lỗi/quá giờ xử lý như lỗi mạng.
                 timeout: 8000,
             });
-            if (res.data) cache.set(frame.id, res.data);
+            // KHÔNG nhớ bản rỗng: khách chọn lại khung này thì phải được tải lại.
+            const duoc = coO(res.data);
+            if (duoc) cache.set(frame.id, res.data);
 
             // Chỉ update nếu frame đang chọn vẫn là frame này (tránh race condition)
             if (selectedFrameRef.current.id === frame.id && res.data) {
                 setFrameConfig(res.data);
             }
+            return duoc;
         } catch (error) {
             console.error("Error fetching config:", error);
+            return false;
         } finally {
             // Khách đã chọn khung khác trong lúc tải -> lần chọn đó tự lo cờ của nó.
             if (selectedFrameRef.current?.id === frame.id) setDangTaiKhung(false);
@@ -823,15 +874,18 @@ const Edit = () => {
 
     // Có hạn: mạng treo giữa chừng thì trước đây nút In đứng "Đang xử lý..." mãi (0.0.24b). File lên cloud
     // tối đa ~4,5 MB (giới hạn Vercel) -> 90 giây đủ cho đường lên ~0,5 Mbps.
-    const uploadFile = async (blob, filename = `capture_${Date.now()}.png`) => {
-        const formData = new FormData();
-        formData.append('file', blob, filename);
+    const uploadFile = async (blobGoc, filename = `capture_${Date.now()}.png`, cachThu) => {
         try {
             const uploadBaseUrl = CLOUD_API_URL || API_URL;
-            const res = await axios.post(`${uploadBaseUrl}/api/upload-cloud`, formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
-                timeout: 90000,
-            });
+            const blob = await vuaGioiHan(blobGoc);
+            const res = await thuLai(() => {
+                const formData = new FormData();
+                formData.append('file', blob, filename);
+                return axios.post(`${uploadBaseUrl}/api/upload-cloud`, formData, {
+                    headers: { 'Content-Type': 'multipart/form-data' },
+                    timeout: 90000,
+                });
+            }, cachThu);
             return { url: res.data.url, public_id: res.data.public_id };
         } catch (error) {
             const message = error.response?.data?.error || error.message || 'Không rõ lỗi upload';
@@ -956,10 +1010,13 @@ const Edit = () => {
     // Chỉnh màu in ĐÃ chuyển sang backend (áp lúc gửi máy in, đọc config mới nhất mỗi lần) ->
     // in lại cũng theo slider hiện tại. Frontend không còn nung màu vào file in nữa.
 
-    const handlePrint = async () => {
+    // tuDong: hết giờ, không có ai bấm. khongKhung: in nền trắng theo lưới bố cục (khung không tải được).
+    const handlePrint = async ({ tuDong = false, khongKhung = false } = {}) => {
         // Đang áp filter / tải cấu hình khung -> ảnh in thiếu hiệu ứng hoặc lệch ô (0.0.24).
         if (isUploading || isFiltering || dangTaiKhung) return;
         setIsUploading(true);
+        const khungIn = khongKhung ? KHUNG_TRON : selectedFrame;
+        const oCuaKhung = () => (khongKhung ? { boxes: [] } : (frameConfigRef.current || frameConfig));
         // Đo (doMuot): bấm In -> có ảnh in ('ghep'), gửi máy in ('gui_in'), tới ngay trước khi lưu lượt ('den_qr').
         const batDauIn = performance.now();
 
@@ -1027,8 +1084,8 @@ const Edit = () => {
             baseCtx.imageSmoothingQuality = 'high';
 
             // 3. Background
-            if (selectedFrame.color && !selectedFrame.url && !selectedFrame.image) {
-                baseCtx.fillStyle = selectedFrame.color;
+            if (khungIn.color && !khungIn.url && !khungIn.image) {
+                baseCtx.fillStyle = khungIn.color;
                 baseCtx.fillRect(0, 0, baseCanvas.width, baseCanvas.height);
             } else {
                 baseCtx.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
@@ -1042,19 +1099,23 @@ const Edit = () => {
             };
 
             const photosToDraw = filteredPhotos.length > 0 ? filteredPhotos : photos;
-            if (!photosToDraw.length) throw new Error('Không có ảnh để in.');
-            const frame = selectedFrameRef.current;
-            if (frame?.url && frame.layout && frame.name && !frameConfigRef.current?.boxes?.length) {
+            // Ô trống (hết giờ chụp khi chưa đủ tấm -> Chọn ảnh tự điền vẫn thiếu) lấy lại ảnh đã có theo vòng: khách đã
+            // trả tiền thì phải ra ảnh. Chỉ dừng khi không có tấm nào.
+            const anhCo = photosToDraw.filter(Boolean);
+            if (!anhCo.length) throw new Error('Không có ảnh để in.');
+            const anhCuaO = (idx) => photosToDraw[idx] || anhCo[idx % anhCo.length];
+            const frame = khongKhung ? khungIn : selectedFrameRef.current;
+            if (frame?.url && frame.layout && frame.name && !coO(frameConfigRef.current)) {
                 throw new Error('Chưa tải được vị trí các ô ảnh. Hãy chọn lại khung.');
             }
             const preloadSources = new Set(photosToDraw.filter(Boolean));
-            if (selectedFrame.url || selectedFrame.image) preloadSources.add(selectedFrame.url || selectedFrame.image);
+            if (khungIn.url || khungIn.image) preloadSources.add(khungIn.url || khungIn.image);
             await Promise.all(Array.from(preloadSources).map(cachedLoadImage));
 
             const drawComposite = async (targetCanvas, targetCtx) => {
                 // Đọc config ô MỚI NHẤT từ ref (không dùng biến state đóng băng trong closure) ->
                 // in đúng ô kể cả khi hết giờ tự in ngay sau khi frame vừa áp xong.
-                const fc = frameConfigRef.current || frameConfig;
+                const fc = oCuaKhung();
                 // 4. Draw Photos (Custom vs Grid)
                 if (fc && fc.boxes && fc.boxes.length > 0) {
                     let implicitPhotoIndex = 0;
@@ -1064,9 +1125,8 @@ const Edit = () => {
                         const targetIdx = box.photoIndex !== undefined ? box.photoIndex : (implicitPhotoIndex % photosToDraw.length);
                         if (box.photoIndex === undefined) implicitPhotoIndex++;
 
-                        const photoSrc = photosToDraw[targetIdx];
+                        const photoSrc = anhCuaO(targetIdx);
                         const position = photoPositions[targetIdx] || { x: 0.5, y: 0.5 }; // Get position per photo
-                        if (!photoSrc) throw new Error('Thiếu ảnh trong khung đã chọn.');
 
                         const img = await cachedLoadImage(photoSrc);
                         if (img) {
@@ -1124,8 +1184,7 @@ const Edit = () => {
 
                     for (let i = 0; i < (cols * rows); i++) {
                         const mappedIndex = i % (photosToDraw.length || 1);
-                        if (!photosToDraw[mappedIndex]) throw new Error('Thiếu ảnh trong ô in.');
-                        const img = await cachedLoadImage(photosToDraw[mappedIndex]);
+                        const img = await cachedLoadImage(anhCuaO(mappedIndex));
                         const position = photoPositions[mappedIndex] || { x: 0.5, y: 0.5 };
 
                         if (img) {
@@ -1139,8 +1198,8 @@ const Edit = () => {
                 }
 
                 // 5. Draw Frame Overlay
-                if (selectedFrame.url || selectedFrame.image) {
-                    const frameImg = await cachedLoadImage(selectedFrame.url || selectedFrame.image);
+                if (khungIn.url || khungIn.image) {
+                    const frameImg = await cachedLoadImage(khungIn.url || khungIn.image);
                     if (frameImg) targetCtx.drawImage(frameImg, 0, 0, targetCanvas.width, targetCanvas.height);
                 }
 
@@ -1225,7 +1284,9 @@ const Edit = () => {
                         URL.revokeObjectURL(qrDataUrl);
                     }
                 } catch (cause) {
-                    throw new Error('Không thể tạo QR cho ảnh in.', { cause });
+                    // Không có QR trên tờ in vẫn hơn không có ảnh: khách đã trả tiền, QR vẫn hiện ở màn Kết quả để quét.
+                    console.error('[Edit] Tao QR cho anh in loi, in khong QR:', cause);
+                    ghiLoi('qr_in_loi', cause?.message || 'Không tạo được QR trên ảnh in');
                 }
             }
 
@@ -1312,8 +1373,8 @@ const Edit = () => {
                     const sessionBaseUrl = CLOUD_API_URL || API_URL;
                     const metaData = {
                         device_id: getDeviceId(),
-                        frame_url: selectedFrame.url || selectedFrame.image,
-                        frame_config: frameConfig,
+                        frame_url: khungIn.url || khungIn.image,
+                        frame_config: khongKhung ? { boxes: [] } : frameConfig,
                         photo_positions: photoPositions,
                         print_mode: printMode,
                         cut_mode: cutMode,
@@ -1351,7 +1412,8 @@ const Edit = () => {
                         amount: tienLuot,
                         meta_data: { ...metaData, gui_bu: true },
                     });
-                    const compositeData = await uploadFile(blob);
+                    // Khách đang đứng chờ QR: chỉ thử lại khi lỗi nhanh (mạng chớp).
+                    const compositeData = await uploadFile(blob, undefined, { cho: [1500], hanMs: 20000 });
                     const compositeUrl = compositeData.url;
                     const compositePublicId = compositeData.public_id;
                     ghiThoiGian('den_qr', performance.now() - batDauIn);
@@ -1396,69 +1458,49 @@ const Edit = () => {
                     //    Đăng ký promise để resetSession chờ nó xong trước khi reload (không mất ảnh).
                     const rawSource = sessionData.photos || [];
                     const batDauNen = performance.now();
-                    const bgUpload = mapWithConcurrency(photos, 2, async (photoUrl, index) => {
-                        let finalPhotoUrl = photoUrl;
-                        let finalPhotoPublicId = null;
-                        let finalVideoUrl = null;
-                        let finalVideoPublicId = null;
-                        const originalData = rawSource[index];
-
+                    // Kết quả từng ô, điền dần. Tải không lên thì để TRỐNG (giữ chỗ của ô): trước 0.0.46 ghi địa chỉ blob: của máy
+                    // booth -> điện thoại khách thấy ảnh vỡ, "Lưu tất cả" và video trong khung hỏng theo.
+                    const daTai = photos.map(() => ({ url: null, video_url: null, public_id: null, video_public_id: null, type: 'raw' }));
+                    const taiAnhLe = async (photoUrl, index) => {
+                        if (!photoUrl) return;
                         try {
-                            // 1. Upload Photo if it's a blob or temporary local URL
-                            if (photoUrl) {
-                                // If it's a blob OR it's a local LAN URL (not Cloudinary), upload it to Cloudinary
-                                const isBlob = photoUrl.startsWith('blob:');
-                                const isLocalHttp = photoUrl.startsWith('http') && !photoUrl.includes('res.cloudinary.com');
-
-                                if (isBlob || isLocalHttp) {
-                                    console.log(`☁️ Uploading photo to cloud: ${photoUrl}`);
-                                    const f = await fetch(photoUrl);
-                                    const b = await f.blob();
-                                    const uploadData = await uploadFile(b, `raw_${index}_${Date.now()}.jpg`);
-                                    finalPhotoUrl = uploadData.url;
-                                    finalPhotoPublicId = uploadData.public_id;
-                                }
-                            }
-
-                            // 2. Upload Video if available
-                            if (originalData && typeof originalData === 'object' && originalData.videoUrl && originalData.videoUrl.startsWith('blob:')) {
-                                console.log(`🎥 Uploading video for slot ${index}:`, originalData.videoUrl);
-                                const f = await fetch(originalData.videoUrl);
-                                const b = await f.blob();
-                                const uploadData = await uploadFile(b, `motion_${index}_${Date.now()}.webm`);
-                                finalVideoUrl = uploadData.url;
-                                finalVideoPublicId = uploadData.public_id;
-                                console.log(`✅ Video uploaded:`, finalVideoUrl);
-                            } else {
-                                console.log(`ℹ️ No video pending for slot ${index}`);
-                            }
-
-                            return {
-                                url: finalPhotoUrl,
-                                video_url: finalVideoUrl,
-                                public_id: finalPhotoPublicId,
-                                video_public_id: finalVideoPublicId,
-                                type: 'raw'
-                            };
+                            if (photoUrl.includes('res.cloudinary.com')) { daTai[index].url = photoUrl; return; } // đã nằm trên cloud
+                            const b = await (await fetch(photoUrl)).blob();
+                            const { url, public_id } = await uploadFile(b, `raw_${index}_${Date.now()}.jpg`);
+                            Object.assign(daTai[index], { url, public_id });
                         } catch (e) {
-                            console.error("Upload failed for item " + index, e);
-                            // Return photo at least so session is valid
-                            return {
-                                url: finalPhotoUrl,
-                                video_url: null,
-                                public_id: finalPhotoPublicId,
-                                video_public_id: null,
-                                type: 'raw'
-                            };
+                            console.error(`Tải ảnh lẻ ô ${index} không được:`, e);
                         }
-                    })
-                        .then((uploadedPhotos) => {
+                    };
+                    const taiVideo = async (_photoUrl, index) => {
+                        const videoUrl = rawSource[index]?.videoUrl;
+                        if (typeof videoUrl !== 'string' || !videoUrl.startsWith('blob:')) return;
+                        try {
+                            const b = await (await fetch(videoUrl)).blob();
+                            const { url, public_id } = await uploadFile(b, `motion_${index}_${Date.now()}.webm`);
+                            Object.assign(daTai[index], { video_url: url, video_public_id: public_id });
+                        } catch (e) {
+                            console.error(`Tải video ô ${index} không được:`, e);
+                        }
+                    };
+                    const guiAnhLe = (timeout) => axios.post(
+                        `${sessionBaseUrl}/api/sessions`,
+                        buildSessionPayload(daTai.some((x) => x.url || x.video_url) ? daTai : []),
+                        { timeout },
+                    );
+                    // Hết ảnh rồi mới tới video: mạng chậm mà bị cắt giữa chừng thì ít ra khách có đủ ảnh.
+                    const bgUpload = mapWithConcurrency(photos, 2, taiAnhLe)
+                        .then(() => mapWithConcurrency(photos, 2, taiVideo))
+                        .then(() => {
                             // Lần gửi 2: cloud chỉ nhận thêm do_muot.them (thời gian lưu lượt + tải nền), không đổi meta khác.
                             metaData.do_muot = { ...metaData.do_muot, them: { luu_ms: luuMs, tai_nen_ms: Math.round(performance.now() - batDauNen) } };
-                            return axios.post(`${sessionBaseUrl}/api/sessions`, buildSessionPayload(uploadedPhotos.filter(Boolean)), { timeout: 30000 });
+                            return thuLai(() => guiAnhLe(30000));
                         })
-                        .catch((bgErr) => console.error('Cập nhật ảnh gốc/video ở nền thất bại:', bgErr));
-                    setPendingMediaUpload(bgUpload);
+                        // false = ảnh đã lên cloud mà chưa gắn được vào album: resetSession gửi lại một lần trước khi tải lại trang.
+                        .then(() => true, (bgErr) => { console.error('Cập nhật ảnh gốc/video ở nền thất bại:', bgErr); return false; });
+                    // Về trang chủ mà tải chưa xong (quá CHO_TAI_NEN_MS): gửi ngay phần đã tải được rồi mới tải lại trang. Trước đây
+                    // cả lượt chỉ gửi một lần lúc xong hết -> bị cắt là album mất luôn các ảnh đã tải lên.
+                    setPendingMediaUpload(bgUpload, () => (daTai.some((x) => x.url || x.video_url) ? guiAnhLe(8000) : null));
                 } catch (err) {
                     console.error("Upload process failed:", err);
                     ghiLoi('luu_loi', err?.message);
@@ -1479,10 +1521,23 @@ const Edit = () => {
         } catch (error) {
             console.error("Print logic failed:", error);
             ghiLoi('ghep_loi', error?.message);
+            // Không ai ở đó để chọn lại khung: in không khung còn hơn không có ảnh. Lỗi có thể chỉ là một ảnh tải chậm nên thử lại
+            // đúng khung này một lần trước đã.
+            if (tuDong && !khongKhung && khungIn.url && !sessionData.printedSessionId) {
+                const boKhung = daThuLaiGhepRef.current;
+                daThuLaiGhepRef.current = true;
+                setIsUploading(false);
+                setTimeout(() => handlePrintRef.current({ tuDong: true, khongKhung: boKhung }), boKhung ? 300 : 3000);
+                return;
+            }
             setErrorDialog({ show: true, title: 'Không thể hoàn tất ảnh', message: error.message });
             setIsUploading(false);
         }
     };
+
+    // Hẹn giờ / effect gọi qua ref để luôn chạy bản mới nhất (khung, ảnh, cờ của lần render gần nhất).
+    const handlePrintRef = useRef(handlePrint);
+    handlePrintRef.current = handlePrint;
 
     // --- RENDER HELPERS ---
 
@@ -1840,7 +1895,11 @@ const Edit = () => {
                         )}
                         <div className="grid grid-cols-5 grid-rows-2 gap-4 min-h-[208px]">
                             {displayedFrames.map((frame) => (
-                                <motion.div key={frame.id} onClick={() => { if (frameSwipeRef.current.dragged) return; handleSelectFrame(frame); }}
+                                <motion.div key={frame.id} onClick={async () => {
+                                    if (frameSwipeRef.current.dragged) return;
+                                    // Khung khách tự chọn đã đủ ô: mở nút In ngay, không đợi khung mặc định còn đang tải (mạng yếu).
+                                    if (await handleSelectFrame(frame)) setFramesLoaded(true);
+                                }}
                                     className={`w-24 h-24 rounded-full border-[4px] cursor-pointer overflow-hidden ${selectedFrame.id === frame.id ? 'border-[#7B5E43]' : 'border-gray-300'}`}
                                     style={{ backgroundColor: frame.color || '#fff' }}
                                 >
@@ -1858,7 +1917,7 @@ const Edit = () => {
                     </div>
 
                     <motion.button
-                        onClick={handlePrint}
+                        onClick={() => handlePrint()}
                         disabled={isUploading || !framesLoaded || isFiltering || dangTaiKhung}
                         className={`bg-[#D5B895] text-white text-xl px-20 py-4 rounded-[2rem] shadow-xl font-bold font-serif uppercase tracking-widest transition-opacity duration-300 ${isUploading ? 'opacity-70 cursor-not-allowed' : ((!framesLoaded || isFiltering || dangTaiKhung) ? 'opacity-40 cursor-not-allowed' : 'active:scale-95')}`}
                     >

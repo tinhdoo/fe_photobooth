@@ -12,7 +12,7 @@ const stubs = {
     '../lib/supabase.js':'export const getSupabaseAdmin=()=>globalThis.mockDb, handleOptions=()=>false, json=(_,s,d)=>d, methodNotAllowed=()=>null',
     '../lib/auth.js':'export let requireAuth,requireActiveAdmin,checkAccount,hashPassword,verifyPassword,signToken,REMEMBER_TTL_SECONDS,verifyAccountPassword',
     '../lib/tichDiem.js':'export let congDau,doiDiem,nvXem,nvSuaDau,nvXoaPin,adminTongQuan; export const truDauKhiDungMa=()=>{globalThis.used++}',
-    '../lib/rateLimit.js':'export let clientIp,lockedSeconds,recordFailure,cleanupRateLimits',
+    '../lib/rateLimit.js':'export let clientIp,docLuot,giayKhoa,chotLuot,cleanupRateLimits',
     'axios':'export default {post:async(_,body)=>globalThis.sent.push(body)}',
     '../config/api':'export const API_URL="",CLOUD_API_URL=""',
 };

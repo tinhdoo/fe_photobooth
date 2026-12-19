@@ -24,14 +24,18 @@ const getDownloadFilename = (session, extension, suffix = '') => {
     return `${getAlbumFilenameBase(session)}${cleanSuffix}.${extension}`;
 };
 
+// Album cũ (booth <= 0.0.45) có thể lưu địa chỉ nội bộ của máy booth (blob:..., http://localhost...) cho ảnh tải lên hỏng:
+// điện thoại khách không mở được -> coi như không có ảnh.
+const urlMoDuoc = (url) => (/^https?:\/\/(?!localhost|127\.)/i.test(String(url || '')) ? url : '');
+
 const getPhotoUrl = (photo) => {
     if (!photo) return '';
-    return typeof photo === 'string' ? photo : photo.url;
+    return urlMoDuoc(typeof photo === 'string' ? photo : photo.url);
 };
 
 const getVideoUrl = (photo) => {
     if (!photo || typeof photo === 'string') return '';
-    return photo.video_url || '';
+    return urlMoDuoc(photo.video_url);
 };
 
 const isStripLayout = (session) => {
@@ -328,6 +332,7 @@ const ViewPage = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null); // { title, message } | null
     const [downloading, setDownloading] = useState(false);
+    const [anhThieu, setAnhThieu] = useState(0); // số ảnh chưa lưu được ở lần bấm gần nhất (album hết hạn sau 48 giờ, khách phải biết)
     const [errorDialog, setErrorDialog] = useState(null);
     const [motionVideo, setMotionVideo] = useState(null); // { blob, filename } sau khi tạo xong
     const [combined, setCombined] = useState(null); // { url, blob } — 2 strip GHÉP thành 1 ảnh (chỉ layout strip)
@@ -340,7 +345,10 @@ const ViewPage = () => {
         let cancelled = false;
         let pollTimer = null;
         let attempts = 0;
-        const MAX_POLLS = 12; // ~30s (2.5s/lần) chờ ảnh lẻ + video upload nền ở booth xong
+        // Chờ ảnh lẻ + video booth tải lên ở nền: 30 s đầu (2,5 s/lần) báo "đang tải thêm" và khoá nút tải; sau đó mở nút nhưng
+        // vẫn hỏi ngầm thêm ~4 phút (ảnh gốc mỗi tấm 3-4 MB, mạng chậm thì hơn 30 s mới xong).
+        const POLL_NHANH = 12;
+        const MAX_POLLS = POLL_NHANH + 40;
 
         // isPoll = true: lần gọi lại nền -> KHÔNG bật loading / không báo lỗi phá album đang hiện.
         const fetchSession = async (isPoll = false) => {
@@ -366,14 +374,21 @@ const ViewPage = () => {
                 // Album đã có ảnh ghép nhưng ảnh lẻ/video CHƯA về (booth đang upload nền) -> poll
                 // bổ sung tới khi có, hoặc hết MAX_POLLS thì thôi (giữ ảnh ghép đang hiện).
                 if (hasComposite && !hasPhotos && attempts < MAX_POLLS) {
-                    setLoadingMore(true); // báo cho khách: còn ảnh lẻ + video đang tải
+                    setLoadingMore(attempts < POLL_NHANH); // báo cho khách: còn ảnh lẻ + video đang tải
                     attempts += 1;
-                    pollTimer = setTimeout(() => fetchSession(true), 2500);
+                    pollTimer = setTimeout(() => fetchSession(true), attempts <= POLL_NHANH ? 2500 : 6000);
                 } else {
                     setLoadingMore(false); // đã có ảnh lẻ, hoặc đã chờ hết -> tắt báo
                 }
             } catch (err) {
                 console.error('Failed to load album', err);
+                // Một lần hỏi ngầm hỏng (mạng điện thoại chập chờn) không được làm dừng hẳn việc chờ, cũng không để nút khoá mãi.
+                if (!cancelled && isPoll) {
+                    if (attempts >= MAX_POLLS) { setLoadingMore(false); return; }
+                    attempts += 1;
+                    if (attempts > POLL_NHANH) setLoadingMore(false);
+                    pollTimer = setTimeout(() => fetchSession(true), 6000);
+                }
                 if (!cancelled && !isPoll) {
                     setError({ title: 'Rất tiếc', message: 'Không thể tải album. Vui lòng thử lại hoặc quay lại booth để được hỗ trợ.' });
                 }
@@ -492,6 +507,7 @@ const ViewPage = () => {
 
     const fetchAsFile = async (url, filename) => {
         const response = await fetch(corsAssetUrl(url), { mode: 'cors' });
+        if (!response.ok) throw new Error(`Tải ảnh lỗi HTTP ${response.status}`);
         const blob = await response.blob();
         const type = blob.type || (/\.mp4$/i.test(filename) ? 'video/mp4' : 'image/jpeg');
         return new File([blob], filename, { type });
@@ -502,11 +518,15 @@ const ViewPage = () => {
     // thì tải về như cũ (vào Downloads).
     const saveImages = async (items) => {
         const valid = (items || []).filter((it) => it && it.url);
+        setAnhThieu(0);
         if (valid.length === 0) return;
 
         try {
-            const files = await Promise.all(valid.map((it) => fetchAsFile(it.url, it.filename)));
-            if (isMobileDevice() && canShareFiles(files)) {
+            // Một ảnh tải không được thì vẫn lưu các ảnh còn lại, và báo cho khách biết còn thiếu.
+            const files = (await Promise.allSettled(valid.map((it) => fetchAsFile(it.url, it.filename))))
+                .filter((kq) => kq.status === 'fulfilled').map((kq) => kq.value);
+            if (files.length && isMobileDevice() && canShareFiles(files)) {
+                setAnhThieu(valid.length - files.length);
                 await navigator.share({ files });
                 return;
             }
@@ -599,10 +619,7 @@ const ViewPage = () => {
             const sizerImage = await waitForImage(sizerObjectUrl);
             const frameImage = frameUrl ? sizerImage : null;
 
-            const mediaItems = await Promise.all(photos.map(async (photo) => {
-                const videoUrl = getVideoUrl(photo);
-                const photoUrl = getPhotoUrl(photo);
-
+            const taiMedia = async (videoUrl, photoUrl) => {
                 if (videoUrl) {
                     const objectUrl = await fetchAsObjectUrl(videoUrl);
                     objectUrls.push(objectUrl);
@@ -623,7 +640,10 @@ const ViewPage = () => {
                 }
 
                 return null;
-            }));
+            };
+            // Video của một ô hỏng thì dùng ảnh tĩnh, ảnh cũng hỏng thì để trống ô đó: không bỏ cả video trong khung.
+            const mediaItems = await Promise.all(photos.map((photo) => taiMedia(getVideoUrl(photo), getPhotoUrl(photo))
+                .catch(() => taiMedia('', getPhotoUrl(photo)).catch(() => null))));
 
             // Motion = 2 strip cạnh nhau (nguyên tờ 4x6), khớp với ảnh ghép tải về.
             const repeatCount = strip ? 2 : 1;
@@ -849,6 +869,9 @@ const ViewPage = () => {
                         <><Download size={20} /> {downloading ? 'Đang tải...' : 'Tải xuống tất cả'}</>
                     )}
                 </button>
+                {anhThieu > 0 && (
+                    <p role="alert" className="mt-2 text-sm font-bold text-red-600">Còn {anhThieu} ảnh chưa tải được, bấm lưu lại lần nữa nhé.</p>
+                )}
             </header>
 
             <main className="relative z-10 mx-auto w-full max-w-5xl px-4 pb-16 sm:px-6">
@@ -984,7 +1007,7 @@ const ViewPage = () => {
                     </section>
                 )}
 
-                {photos.length > 0 && (
+                {photos.some(getPhotoUrl) && (
                     <section className="mb-8">
                         <div className="mb-3 flex items-center gap-2 text-lg font-extrabold text-[#7B5E43]">
                             <ImageIcon size={20} />

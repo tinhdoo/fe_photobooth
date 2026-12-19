@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
+import { suaCauHinhApp } from '../lib/cauHinh.js';
 
 const DEFAULT_CONFIG = {
     price: 60000,
@@ -20,6 +21,11 @@ const DEFAULT_CONFIG = {
 // lịch 'một lần' đang chạy cho giá booth bị huỷ theo -> giá khách trả ở booth đổi bất ngờ.
 const PRICE_KEYS = ['price', 'print_price'];
 
+// Khoá do server tự ghi (ẩn booth, mốc xoá doanh thu, đổi khung / hình nền). Client gửi lên chỉ có thể là bản CŨ đọc lúc mở
+// trang: nhận vào là booth vừa ẩn hiện lại, booth đang mở không tải lại khung mới.
+const KHOA_SERVER = ['hidden_booths', 'revenue_reset_at', 'frame_revision', 'frame_revision_layout', 'branding_revision',
+    'price_updated_at', 'updated_at'];
+
 async function resolveBucket(supabase) {
     const configuredBucket = process.env.SUPABASE_BUCKET || 'tomato';
     const { data, error } = await supabase.storage.listBuckets();
@@ -37,6 +43,9 @@ async function readConfig(supabase, bucket) {
         .select('config')
         .eq('key', 'app')
         .maybeSingle();
+
+    // Supabase lỗi tạm mà trả giá mặc định 60.000 (200 OK) là mọi booth chép giá đó về. Báo lỗi thì booth giữ giá đang có.
+    if (dbError && !/Could not find the table|does not exist/i.test(dbError.message || '')) throw dbError;
 
     if (!dbError && row?.config && typeof row.config === 'object' && Object.keys(row.config).length > 0) {
         return {
@@ -61,19 +70,7 @@ async function readConfig(supabase, bucket) {
     }
 }
 
-async function writeConfig(supabase, bucket, config) {
-    const { error: dbError } = await supabase
-        .from('app_configs')
-        .upsert({
-            key: 'app',
-            config,
-            updated_at: new Date().toISOString(),
-        }, { onConflict: 'key' });
-
-    if (dbError && !/Could not find the table|schema cache|does not exist/i.test(dbError.message || '')) {
-        throw dbError;
-    }
-
+async function ghiBanSao(supabase, bucket, config) {
     const payload = Buffer.from(JSON.stringify(config, null, 2), 'utf8');
     const { error } = await supabase.storage
         .from(bucket)
@@ -102,22 +99,28 @@ export default async function handler(req, res) {
             // từ đây (CLOUD_SYNC_KEYS) -> trước 2026-10-06 ai cũng POST được là đổi giá / hình nền của MỌI
             // booth. GET vẫn mở (booth đọc không có token).
             if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
-            const current = await readConfig(supabase, bucket);
-            const body = req.body || {};
+            const body = { ...(req.body || {}) };
+            KHOA_SERVER.forEach((k) => { delete body[k]; });
             const now = new Date().toISOString();
-            const next = {
-                ...current,
-                ...body,
-                updated_at: now,
+            const tron = (hienTai) => {
+                const current = { ...DEFAULT_CONFIG, ...hienTai };
+                const next = {
+                    ...current,
+                    ...body,
+                    updated_at: now,
+                };
+                // Mốc đổi GIÁ GỐC (server tự đóng, không nhận từ client). Booth bỏ qua mốc lịch giá đã chạy
+                // TRƯỚC mốc này (getCurrentPricing, _apply_due_price_schedule). Trước 2026-10-08 một mốc
+                // 'một lần' đã qua đè giá gốc mãi mãi: sửa giá trong Cài đặt không có tác dụng gì.
+                const doiGia = PRICE_KEYS.some((key) => body[key] !== undefined && String(body[key]) !== String(current[key] ?? ''));
+                if (doiGia) next.price_updated_at = now;
+                else if (current.price_updated_at) next.price_updated_at = current.price_updated_at;
+                else delete next.price_updated_at;
+                return next;
             };
-            // Mốc đổi GIÁ GỐC (server tự đóng, không nhận từ client). Booth bỏ qua mốc lịch giá đã chạy
-            // TRƯỚC mốc này (getCurrentPricing, _apply_due_price_schedule). Trước 2026-10-08 một mốc
-            // 'một lần' đã qua đè giá gốc mãi mãi: sửa giá trong Cài đặt không có tác dụng gì.
-            const doiGia = PRICE_KEYS.some((key) => body[key] !== undefined && String(body[key]) !== String(current[key] ?? ''));
-            if (doiGia) next.price_updated_at = now;
-            else if (current.price_updated_at) next.price_updated_at = current.price_updated_at;
-            else delete next.price_updated_at;
-            await writeConfig(supabase, bucket, next);
+            const next = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket))
+                || tron(await readConfig(supabase, bucket)); // chưa có bảng: chỉ còn bản trong storage
+            await ghiBanSao(supabase, bucket, next);
             return json(res, 200, next);
         }
 

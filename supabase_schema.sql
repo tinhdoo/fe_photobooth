@@ -25,12 +25,8 @@ alter table payments enable row level security;
 -- Kiosk <= 0.0.21 đọc thẳng trạng thái đơn QR bằng khoá anon nên còn cần policy này. Từ 0.0.22 kiosk hỏi
 -- qua GET /api/sepay-orders?code= -> khi MỌI booth đã lên >= 0.0.22 thì xoá policy (chỉ giữ dòng drop):
 -- ai có khoá anon (nằm trong mã trang web) đều đọc được toàn bộ đơn chuyển khoản.
+-- Không cho khoá anon đọc: booth (>= 0.0.22) hỏi trạng thái đơn qua API /api/sepay-orders.
 drop policy if exists "payments_public_read_status" on payments;
-create policy "payments_public_read_status"
-on payments
-for select
-to anon
-using (true);
 
 -- Inserts/updates are intentionally server-only through Vercel API using
 -- SUPABASE_SERVICE_ROLE_KEY, so no anon insert/update policy is created.
@@ -48,7 +44,7 @@ create policy "app_configs_public_read"
 on app_configs
 for select
 to anon
-using (true);
+using (key in ('app', 'device_features'));
 
 insert into app_configs (key, config)
 values ('app', '{}'::jsonb)

@@ -130,6 +130,15 @@ const Review = () => {
                 }
                 updateSessionData('retakeBackup', null);
             }
+            // Chụp chưa đủ số ô (hết giờ chụp giữa chừng): hết ảnh chưa dùng thì lặp lại ảnh đã có, không để ô trống
+            // (Edit chỉ dừng khi không có tấm nào).
+            const coSan = slots.filter(Boolean).concat((sourcePhotos || []).filter(Boolean));
+            if (coSan.length) {
+                let k = 0;
+                for (let i = 0; i < currentLayout.photoCount; i += 1) {
+                    if (!slots[i]) { slots[i] = coSan[k % coSan.length]; k += 1; changed = true; }
+                }
+            }
             if (changed) updateSessionData('photos', slots);
             nextStep(); // -> Edit (rồi Edit tự in)
         }

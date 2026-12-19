@@ -74,6 +74,7 @@ export default async function handler(req, res) {
             if (!file) return json(res, 400, { error: 'Missing file' });
 
             const buffer = await fs.readFile(file.filepath);
+            await fs.unlink(file.filepath).catch(() => {}); // formidable để file tạm lại: instance chạy lâu thì /tmp đầy dần
             // Loại file theo BYTE ĐẦU (lib/uploads.js). Trước 2026-10-08 đuôi lấy từ tên file, content-type
             // từ request -> host được .html/.svg trên domain ảnh công khai. Kiosk chỉ gửi JPEG/PNG + WebM/MP4.
             const media = sniffMedia(buffer);

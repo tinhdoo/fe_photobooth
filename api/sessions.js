@@ -15,12 +15,16 @@ async function resolveBucket(supabase) {
 }
 
 function isMissingTable(error) {
-    return /Could not find the table|schema cache|does not exist/i.test(error?.message || '');
+    // Không bắt chữ "schema cache": mất kết nối DB cũng có chữ đó (PGRST002) -> lượt trả về như đã lưu mà không có dòng nào.
+    return /Could not find the table|does not exist/i.test(error?.message || '');
 }
 
 // Thời hạn album/QR = 48 giờ. Đổi 1 chỗ này là áp cho: đặt expires_at khi tạo, kiểm tra truy
 // cập, và cron dọn ảnh -> luôn nhất quán.
 const SESSION_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+// Cron dọn ảnh: mỗi nhóm chừng này lượt, và dừng bước dọn lượt sau 35 s để các bước sau còn chạy trong hạn 60 s (vercel.json).
+const CLEANUP_CHUNK = 20;
+const CLEANUP_SESSION_MS = 35 * 1000;
 
 // Hết hạn nếu BẤT KỲ: đã bị cron đánh dấu 'expired'; HOẶC có expires_at và đã quá; HOẶC (DỰ PHÒNG
 // khi expires_at null - session bản cũ) created_at đã quá 48h. Khớp đúng logic cron cleanup ->
@@ -128,19 +132,47 @@ function themDoMuot(cu, moi) {
     return { ...cu, do_muot: { ...dm, them: { luu_ms: so(them.luu_ms), tai_nen_ms: so(them.tai_nen_ms) } } };
 }
 
-function buildSession(body) {
+// Bản ghi doanh thu gửi bù (mất mạng...) mang giờ lúc khách chụp, kẻo doanh thu dồn hết vào ngày gửi. Chỉ nhận cho bản ghi
+// gửi bù / in thêm, trong 30 ngày qua (bằng hạn giữ của kho ở booth) và không ở tương lai.
+const lucChup = (body, now = Date.now()) => {
+    const t = Number(body.chup_luc);
+    const loai = body.meta_data?.gui_bu || body.meta_data?.loai === 'in_them';
+    return loai && Number.isFinite(t) && t <= now && now - t < 31 * 24 * 3600 * 1000 ? t : now;
+};
+
+// Ảnh tải lên hỏng thì booth <= 0.0.45 gửi địa chỉ nội bộ của máy booth (blob:..., http://localhost...): khách mở album thấy
+// ảnh vỡ, "Lưu tất cả" cũng hỏng theo. Bỏ địa chỉ đó nhưng GIỮ chỗ của ô để các ảnh sau không lệch vị trí.
+const urlCongKhai = (v) => {
+    const s = String(v || '');
+    return /^https?:\/\//i.test(s) && !/^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(s) ? s : null;
+};
+const lamSachAnh = (p) => (p && typeof p === 'object'
+    ? { ...p, url: urlCongKhai(p.url), video_url: urlCongKhai(p.video_url) }
+    : urlCongKhai(p));
+const coAnh = (p) => !!(p && (typeof p === 'object' ? p.url || p.video_url : p));
+// Điền phần còn trống của MỘT ô. Ảnh và video độc lập: booth có thể gửi trước phần đã tải được rồi mới gửi bản đủ.
+const dienO = (cu, moi) => {
+    if (!coAnh(cu)) return coAnh(moi) ? moi : cu;
+    if (typeof cu !== 'object' || !moi || typeof moi !== 'object') return cu;
+    const them = {};
+    if (!cu.url && moi.url) Object.assign(them, { url: moi.url, public_id: moi.public_id ?? null });
+    if (!cu.video_url && moi.video_url) Object.assign(them, { video_url: moi.video_url, video_public_id: moi.video_public_id ?? null });
+    return Object.keys(them).length ? { ...cu, ...them } : cu;
+};
+
+export function buildSession(body) {
     const uuid = String(body.session_id || body.uuid || '').trim();
     return {
         uuid,
         layout_id: body.layout_id || 'strip_4',
         composite_url: body.composite_url || null,
         composite_public_id: body.composite_public_id || null,
-        photos: Array.isArray(body.photos) ? body.photos.slice(0, MAX_SESSION_PHOTOS) : [],
+        photos: Array.isArray(body.photos) ? body.photos.slice(0, MAX_SESSION_PHOTOS).map(lamSachAnh) : [],
         payment_method: body.payment_method || 'cash',
         amount: Number(body.amount || 0),
         meta_data: gonDoMuot(body.meta_data || {}),
         status: 'active',
-        created_at: new Date().toISOString(),
+        created_at: new Date(lucChup(body)).toISOString(),
         expires_at: new Date(Date.now() + SESSION_MAX_AGE_MS).toISOString(),
     };
 }
@@ -151,6 +183,9 @@ function buildSession(body) {
 // ngày tạo/hết hạn. Trước 2026-10-06 mỗi POST ghi đè cả dòng: ai biết uuid (in trên QR của khách) là
 // sửa được doanh thu + thay ảnh trong album; lần gửi thứ 2 của kiosk còn đặt lại created_at.
 // Trả { row, created } hoặc { missingTable: true }.
+const KHOA_TIEN_DU_PHONG = ['device_id', 'cash_inserted', 'payment_code', 'payment_code_applied', 'payment_code_value',
+    'qr_paid', 'tien_thua', 'sepay_order_code', 'sepay_order_codes'];
+
 async function saveSession(supabase, session, retry = true) {
     const { data: existing, error: findError } = await supabase
         .from('photo_sessions')
@@ -169,13 +204,29 @@ async function saveSession(supabase, session, retry = true) {
         }
         const patch = {};
         const oldPhotos = Array.isArray(existing.photos) ? existing.photos : [];
+        // Điền phần CÒN TRỐNG, kể cả từng ô (lần gửi trước có ảnh tải hỏng). Không bao giờ đổi ảnh đã có.
         if (!oldPhotos.length && session.photos.length) patch.photos = session.photos;
+        else if (oldPhotos.length === session.photos.length) {
+            const dien = oldPhotos.map((p, i) => dienO(p, session.photos[i]));
+            if (dien.some((p, i) => p !== oldPhotos[i])) patch.photos = dien;
+        }
         if (!existing.composite_url && session.composite_url) {
             patch.composite_url = session.composite_url;
             patch.composite_public_id = session.composite_public_id;
         }
         const metaThem = themDoMuot(existing.meta_data, session.meta_data);
         if (metaThem) patch.meta_data = metaThem;
+        // Dòng hiện có là bản ghi DỰ PHÒNG (gui_bu: cất lúc trả tiền) và lần này là bản ĐẦY ĐỦ từ màn in: nhận khung, vị trí ảnh,
+        // số tờ... (trước đây album của lượt có trang tải lại giữa chừng mất phần video trong khung). Khoản tiền giữ theo bản dự
+        // phòng; số tiền / phương thức không bao giờ đổi. Một lần duy nhất (sau đó hết gui_bu).
+        const metaCu = existing.meta_data && typeof existing.meta_data === 'object' ? existing.meta_data : {};
+        const metaMoi = session.meta_data && typeof session.meta_data === 'object' ? session.meta_data : {};
+        if (metaCu.gui_bu && !metaMoi.gui_bu) {
+            const tien = {};
+            KHOA_TIEN_DU_PHONG.forEach((k) => { if (metaCu[k] !== undefined && metaCu[k] !== null) tien[k] = metaCu[k]; });
+            const { gui_bu: _bo, ...conLai } = { ...metaCu, ...metaMoi, ...tien };
+            patch.meta_data = conLai;
+        }
         if (!Object.keys(patch).length) return { row: existing, created: false };
         const { data, error } = await supabase
             .from('photo_sessions')
@@ -246,17 +297,20 @@ function collectSessionR2Keys(session) {
 // Song song có giới hạn: cron xử lý tới 200 lượt x ~10 file; xoá tuần tự (~0,1-0,2 s/file) vượt giới hạn
 // thời gian của function -> lần chạy bị cắt giữa chừng.
 async function removeR2Keys(keys, concurrency = 16) {
-    let deleted = 0;
+    const hong = new Set();
     let next = 0;
     const worker = async () => {
         while (next < keys.length) {
             const key = keys[next];
             next += 1;
-            try { await deleteR2Object(key); deleted += 1; } catch { /* best-effort */ }
+            try { await deleteR2Object(key); } catch (e) {
+                hong.add(key);
+                console.error('Xoa anh R2 loi:', key, e?.message || e);
+            }
         }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, keys.length) }, worker));
-    return deleted;
+    return { deleted: keys.length - hong.size, hong };
 }
 
 function collectSessionStoragePaths(session) {
@@ -323,8 +377,10 @@ async function purgeExpiredSession(supabase, row) {
     } catch { /* bỏ qua lỗi xoá storage */ }
     try {
         const r2Keys = collectSessionR2Keys(row); // ảnh mới trên R2
-        if (r2Keys.length) await removeR2Keys(r2Keys);
-    } catch { /* bỏ qua lỗi xoá R2 */ }
+        // Xoá hỏng thì CHƯA đánh dấu 'expired' (album vẫn khoá theo giờ): cron lần sau xoá lại. Đánh dấu rồi là không ai dọn
+        // nữa, ảnh khách nằm công khai mãi.
+        if (r2Keys.length && (await removeR2Keys(r2Keys)).hong.size) return;
+    } catch { return; }
     try {
         if (row.status !== 'expired' && row.id != null) {
             await supabase.from('photo_sessions').update({ status: 'expired' }).eq('id', row.id);
@@ -372,28 +428,37 @@ async function cleanupExpiredCloud(req, res, supabase) {
     if (sessionError && !isMissingTable(sessionError)) throw sessionError;
 
     if (!sessionError && Array.isArray(sessions) && sessions.length > 0) {
-        const sessionPaths = new Set();
-        for (const session of sessions) {
-            collectSessionStoragePaths(session).forEach((path) => sessionPaths.add(path));
-            if (SESSION_ID_RE.test(String(session.uuid || ''))) sessionPaths.add(`sessions/${session.uuid}.json`);
+        // 2) Từng nhóm nhỏ: xoá ảnh của nhóm rồi đánh dấu 'expired' ngay. Function bị cắt giữa chừng (hạn 60 s của Vercel) thì
+        //    các nhóm trước đã xong hẳn, lần sau làm tiếp; gom cả 200 lượt rồi mới đánh dấu thì bị cắt là lần nào cũng làm lại từ
+        //    đầu, không bao giờ xong. GIỮ row để báo cáo doanh thu không mất lịch sử.
+        //    Đánh dấu SAU khi xoá: trước 2026-12-18 đánh dấu trước, R2 lỗi một lần là ảnh khách nằm công khai mãi (ảnh trên
+        //    Supabase xoá hỏng thì còn bước quét mồ côi (5) dọn nốt, R2 không có bước đó). Lượt còn ảnh R2 xoá hỏng để lại cho
+        //    lần chạy sau; quá 14 ngày vẫn hỏng thì thôi, kẻo chúng chiếm hết phần mỗi lần chạy.
+        const boQua = now - 14 * 24 * 60 * 60 * 1000;
+        for (let i = 0; i < sessions.length && Date.now() - now < CLEANUP_SESSION_MS; i += CLEANUP_CHUNK) {
+            const nhom = sessions.slice(i, i + CLEANUP_CHUNK);
+            const paths = new Set();
+            const r2Keys = new Set();
+            nhom.forEach((session) => {
+                collectSessionStoragePaths(session).forEach((path) => paths.add(path));
+                if (SESSION_ID_RE.test(String(session.uuid || ''))) paths.add(`sessions/${session.uuid}.json`);
+                collectSessionR2Keys(session).forEach((k) => r2Keys.add(k));
+            });
+            const [xoaSupabase, r2] = await Promise.all([
+                removeStoragePaths(supabase, bucket, Array.from(paths)),
+                removeR2Keys(Array.from(r2Keys)),
+            ]);
+            deletedStorageObjects += xoaSupabase + r2.deleted;
+            const ids = nhom
+                .filter((s) => new Date(s.created_at || 0).getTime() < boQua || !collectSessionR2Keys(s).some((k) => r2.hong.has(k)))
+                .map((item) => item.id).filter(Boolean);
+            if (!ids.length) continue;
+            const { error } = await supabase
+                .from('photo_sessions')
+                .update({ status: 'expired' })
+                .in('id', ids);
+            if (!error) expiredSessionRows += ids.length;
         }
-
-        // 2) Đánh dấu expired — GIỮ row để báo cáo doanh thu không mất lịch sử.
-        const ids = sessions.map((item) => item.id).filter(Boolean);
-        const { error } = await supabase
-            .from('photo_sessions')
-            .update({ status: 'expired' })
-            .in('id', ids);
-        if (!error) expiredSessionRows = ids.length;
-
-        // 3) Xóa ảnh của các session vừa xử lý NGAY (trước các bước quét tốn thời gian)
-        //    để mỗi lần chạy đều dọn được dữ liệu, không phụ thuộc bước sau có kịp không.
-        deletedStorageObjects += await removeStoragePaths(supabase, bucket, Array.from(sessionPaths));
-
-        // 3b) Xoá ảnh MỚI trên R2 (folder booth/) của các session vừa hết hạn.
-        const r2Keys = new Set();
-        for (const session of sessions) collectSessionR2Keys(session).forEach((k) => r2Keys.add(k));
-        if (r2Keys.size) deletedStorageObjects += await removeR2Keys(Array.from(r2Keys));
     }
 
     // 4) Dọn mobile_uploads cũ: xóa row staging + ảnh tương ứng.
@@ -432,7 +497,7 @@ async function cleanupExpiredCloud(req, res, supabase) {
         deletedStorageObjects += await removeStoragePaths(supabase, bucket, oldPaths);
     }
 
-    const moreLikely = Array.isArray(sessions) && sessions.length === SESSION_BATCH;
+    const moreLikely = Array.isArray(sessions) && (sessions.length === SESSION_BATCH || expiredSessionRows < sessions.length);
 
     return json(res, 200, {
         success: true,

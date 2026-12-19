@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { formidable } from 'formidable';
 import { getSupabaseAdmin, handleOptions, json } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
+import { suaCauHinhApp } from '../lib/cauHinh.js';
 
 export const config = {
     api: {
@@ -28,7 +29,17 @@ function firstValue(value) {
     return Array.isArray(value) ? value[0] : value;
 }
 
+// Tên bucket không đổi trong đời một instance: hỏi một lần. Trước đây MỌI lượt tải khung đều liệt kê bucket rồi ghi lại quyền
+// của nó trước khi làm việc chính -> khách chờ thêm 4 lượt hỏi ở màn Chọn khung.
+let bucketDaBiet = null;
+
 async function resolveBucket(supabase) {
+    if (bucketDaBiet) return bucketDaBiet;
+    bucketDaBiet = await timBucket(supabase);
+    return bucketDaBiet;
+}
+
+async function timBucket(supabase) {
     const configuredBucket = process.env.SUPABASE_BUCKET || 'tomato';
     const { data, error } = await supabase.storage.listBuckets();
     if (error) throw error;
@@ -73,36 +84,19 @@ function withVersion(url, version) {
     return `${url}${url.includes('?') ? '&' : '?'}v=${safeVersion}`;
 }
 
+// Chỉ là dấu "khung vừa đổi": không được làm hỏng việc chính (file đã lưu xong). Tải 20-30 khung cùng lúc là gần trăm lần ghi
+// vào cùng một dòng cấu hình -> ai đó đã ghi dấu SAU khi mình xong việc thì khỏi ghi nữa.
 async function bumpFrameRevision(supabase, layout) {
-    const now = new Date().toISOString();
-    const { data: row, error: readError } = await supabase
-        .from('app_configs')
-        .select('config')
-        .eq('key', 'app')
-        .maybeSingle();
-
-    if (readError && !/Could not find the table|schema cache|does not exist/i.test(readError.message || '')) {
-        throw readError;
-    }
-
-    const current = row?.config && typeof row.config === 'object' ? row.config : {};
-    const next = {
-        ...current,
-        frame_revision: Date.now(),
-        frame_revision_layout: layout || current.frame_revision_layout || '',
-        updated_at: now,
-    };
-
-    const { error } = await supabase
-        .from('app_configs')
-        .upsert({
-            key: 'app',
-            config: next,
-            updated_at: now,
-        }, { onConflict: 'key' });
-
-    if (error && !/Could not find the table|schema cache|does not exist/i.test(error.message || '')) {
-        throw error;
+    const xongLuc = Date.now();
+    try {
+        await suaCauHinhApp(supabase, (hienTai) => (Number(hienTai.frame_revision) >= xongLuc ? null : {
+            ...hienTai,
+            frame_revision: Date.now(),
+            frame_revision_layout: layout || hienTai.frame_revision_layout || '',
+            updated_at: new Date().toISOString(),
+        }));
+    } catch (error) {
+        console.warn('frame_revision: chua ghi duoc (bo qua):', error?.message || error);
     }
 }
 
@@ -110,8 +104,9 @@ function framePath(layout, name) {
     return `frames/${layout}/${name}`;
 }
 
+const DUOI_CAU_HINH = '.config.json';
 function configPath(layout, name) {
-    return `frames/${layout}/${name}.config.json`;
+    return `frames/${layout}/${name}${DUOI_CAU_HINH}`;
 }
 
 function iconPrefix(layout, name) {
@@ -138,7 +133,6 @@ async function docThuTu(supabase) {
 }
 
 async function saveOrder(req, res, supabase, layout) {
-    if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
     if (!layout) return json(res, 400, { error: 'Missing layout' });
     const body = await readJsonBody(req);
     const names = [...new Set((Array.isArray(body?.names) ? body.names : []).map(cleanFrameName).filter(Boolean))].slice(0, 1000);
@@ -156,23 +150,28 @@ async function saveOrder(req, res, supabase, layout) {
     return json(res, 200, { success: true });
 }
 
+// Mỗi khung có tới 4 file (ảnh, ô, icon, ảnh nhỏ) -> đọc hết các trang: cắt ở 1000 file thì khung cũ mất file ô, bị coi là
+// chưa có ô và biến khỏi booth.
+async function lietKeHet(supabase, bucket, thuMuc) {
+    const het = [];
+    for (let offset = 0; offset < 20000; offset += 1000) {
+        const { data, error } = await supabase.storage.from(bucket)
+            .list(thuMuc, { limit: 1000, offset, sortBy: { column: 'created_at', order: 'desc' } });
+        if (error) throw error;
+        het.push(...(data || []));
+        if ((data || []).length < 1000) break;
+    }
+    return het;
+}
+
 async function listFrames(req, res, supabase, bucket) {
     const layout = cleanLayout(req.query.layout);
     if (!layout) return json(res, 400, { error: 'Missing layout' });
 
-    const [{ data, error }, thuTu] = await Promise.all([
-        supabase.storage
-            .from(bucket)
-            .list(`frames/${layout}`, {
-                limit: 1000,
-                sortBy: { column: 'created_at', order: 'desc' },
-            }),
-        docThuTu(supabase),
-    ]);
+    const [files, thuTu] = await Promise.all([lietKeHet(supabase, bucket, `frames/${layout}`), docThuTu(supabase)]);
 
-    if (error) throw error;
-
-    const files = Array.isArray(data) ? data : [];
+    const coCauHinh = new Set(files.map((item) => item.name || '').filter((name) => name.endsWith(DUOI_CAU_HINH))
+        .map((name) => name.slice(0, -DUOI_CAU_HINH.length)));
     const icons = new Map();
     const thumbs = new Map();
     files.forEach((item) => {
@@ -209,6 +208,9 @@ async function listFrames(req, res, supabase, bucket) {
                 layout,
                 url: frameUrl,
                 image: frameUrl,
+                // File ô lưu theo tên ĐÃ LÀM SẠCH (cleanFrameName), file khung có thể còn tên gốc có dấu / ngoặc (đưa thẳng lên
+                // storage): chỉ so tên gốc là khung đang dùng tốt bị coi như chưa có ô và biến khỏi booth.
+                has_config: coCauHinh.has(name) || coCauHinh.has(cleanFrameName(name)),
                 // Bản nhỏ cho grid; null nếu frame cũ chưa có -> frontend tự fallback về url gốc.
                 thumb_url: thumbName ? withVersion(publicUrl(supabase, bucket, framePath(layout, thumbName)), thumbVersion) : null,
                 icon_url: iconName ? withVersion(publicUrl(supabase, bucket, framePath(layout, iconName)), iconVersion) : null,
@@ -216,6 +218,12 @@ async function listFrames(req, res, supabase, bucket) {
                 updated_at: item.updated_at,
             };
         });
+
+    // Booth không nhận khung CHƯA lưu vị trí ô ảnh: khung mới đứng đầu danh sách nên thành khung chọn sẵn, khách bấm In là
+    // lỗi "Chưa tải được vị trí các ô ảnh". Admin (tat_ca=1) vẫn thấy hết. Khung ảnh thẻ có ô mặc định nên không lọc.
+    if (!req.query.tat_ca && !layout.startsWith('id_photo')) {
+        for (let i = frames.length - 1; i >= 0; i -= 1) if (!frames[i].has_config) frames.splice(i, 1);
+    }
 
     // Theo thứ tự admin đã xếp. Khung chưa có trong danh sách (mới tải lên sau lần xếp) đứng ĐẦU,
     // mới nhất trước như cũ -> admin thấy ngay để kéo vào chỗ; khung đã xoá thì tên thừa tự bị bỏ qua.
@@ -272,7 +280,16 @@ async function getConfig(req, res, supabase, bucket, layout, name) {
         .from(bucket)
         .download(configPath(layout, name));
 
-    if (error) return json(res, 200, { borderRadius: 0, boxes: [] });
+    if (error) {
+        // Chỉ trả "chưa có ô" khi đúng là không có file. Lỗi tạm của storage mà cũng trả rỗng thì booth nhớ bản rỗng (khách
+        // không in được khung đó), còn trang sửa khung hiện lưới mặc định -> bấm Lưu là mất ô đã căn.
+        const ten = `${name}${DUOI_CAU_HINH}`;
+        const { data: ds, error: dsLoi } = await supabase.storage.from(bucket).list(`frames/${layout}`, { search: ten, limit: 100 });
+        if (dsLoi || (ds || []).some((item) => item.name === ten)) {
+            return json(res, 502, { error: 'Chưa đọc được vị trí ô ảnh, vui lòng thử lại.' });
+        }
+        return json(res, 200, { borderRadius: 0, boxes: [] });
+    }
 
     try {
         return json(res, 200, JSON.parse(await data.text()));
@@ -283,6 +300,7 @@ async function getConfig(req, res, supabase, bucket, layout, name) {
 
 async function saveConfig(req, res, supabase, bucket, layout, name) {
     const body = await readJsonBody(req);
+    if (!Array.isArray(body?.boxes) || !body.boxes.length) return json(res, 400, { error: 'Khung chưa có ô ảnh nào.' });
     const payload = Buffer.from(JSON.stringify(body || {}, null, 2), 'utf8');
     const { error } = await supabase.storage
         .from(bucket)
@@ -475,11 +493,14 @@ export default async function handler(req, res) {
     try {
         const supabase = getSupabaseAdmin();
         const bucket = await resolveBucket(supabase);
-        await supabase.storage.updateBucket(bucket, { public: true }).catch(() => null);
+        // Thêm / sửa / xoá khung, sticker: CHỈ admin đã đăng nhập (trang Frame trên web; booth chỉ đọc). Trước 2026-12-18 chỉ
+        // việc xếp thứ tự mới kiểm, ai biết địa chỉ cũng xoá được hết khung của mọi booth.
+        if (req.method !== 'GET' && !(await requireActiveAdmin(req, res, supabase))) return undefined;
+        if (req.method !== 'GET') await supabase.storage.updateBucket(bucket, { public: true }).catch(() => null);
 
         // Nhánh quản lý icon/sticker cho khách.
         if (String(req.query.kind || '') === 'sticker') {
-            return handleStickerIcons(req, res, supabase, bucket);
+            return await handleStickerIcons(req, res, supabase, bucket);
         }
 
         const layout = cleanLayout(req.query.layout);
@@ -487,22 +508,22 @@ export default async function handler(req, res) {
         const resource = String(req.query.resource || '').trim();
 
         if (req.method === 'GET') {
-            if (resource === 'config') return getConfig(req, res, supabase, bucket, layout, name);
-            return listFrames(req, res, supabase, bucket);
+            if (resource === 'config') return await getConfig(req, res, supabase, bucket, layout, name);
+            return await listFrames(req, res, supabase, bucket);
         }
 
         if (req.method === 'POST') {
-            if (resource === 'order') return saveOrder(req, res, supabase, layout);
-            if (resource === 'config') return saveConfig(req, res, supabase, bucket, layout, name);
-            if (resource === 'icon') return uploadIcon(req, res, supabase, bucket, layout, name);
-            if (resource === 'thumb') return uploadThumb(req, res, supabase, bucket, layout, name);
-            if (resource === 'overlay') return uploadOverlay(req, res, supabase, bucket, layout, name);
-            return uploadFrame(req, res, supabase, bucket);
+            if (resource === 'order') return await saveOrder(req, res, supabase, layout);
+            if (resource === 'config') return await saveConfig(req, res, supabase, bucket, layout, name);
+            if (resource === 'icon') return await uploadIcon(req, res, supabase, bucket, layout, name);
+            if (resource === 'thumb') return await uploadThumb(req, res, supabase, bucket, layout, name);
+            if (resource === 'overlay') return await uploadOverlay(req, res, supabase, bucket, layout, name);
+            return await uploadFrame(req, res, supabase, bucket);
         }
 
         if (req.method === 'DELETE') {
             if (!layout || !name) return json(res, 400, { error: 'Missing layout or name' });
-            return deleteFrame(req, res, supabase, bucket, layout, name);
+            return await deleteFrame(req, res, supabase, bucket, layout, name);
         }
 
         res.setHeader('Allow', 'GET,POST,DELETE,OPTIONS');

@@ -24,9 +24,20 @@ const importWithTimeout = (importer, ms = 20000) => Promise.race([
     importer(),
     new Promise((_, reject) => setTimeout(() => reject(new Error('chunk-timeout')), ms)),
 ]);
+// Lỗi nhanh (kết nối rớt một lần, backend đang khởi động lại) thì thử lại trước đã: tải lại trang giữa lượt là khách mất ảnh đã chụp.
+const importThuLai = async (importer) => {
+    for (let lan = 0; ; lan += 1) {
+        try {
+            return await importWithTimeout(importer);
+        } catch (err) {
+            if (lan >= 3 || err?.message === 'chunk-timeout') throw err;
+            await new Promise((r) => setTimeout(r, 1500));
+        }
+    }
+};
 const lazyWithReload = (importer) => lazy(async () => {
     try {
-        const mod = await importWithTimeout(importer);
+        const mod = await importThuLai(importer);
         sessionStorage.removeItem('ptb_chunk_reloaded'); // tải OK -> reset cờ cho lần sau
         return mod;
     } catch (err) {
@@ -58,7 +69,7 @@ const PhotoEdit = lazyWithReload(importPhotoEdit);
 // (nguồn gây treo "3 chấm" khi khách thanh toán sau lúc máy để idle rất lâu). Idle KHÔNG xoá module
 // đã nạp nên chỉ cần nạp 1 lần. Best-effort: lỗi thì bỏ qua (lúc vào bước lazyWithReload sẽ thử lại).
 const preloadStepChunks = () => {
-    [importCapture, importEdit, importReview, importResult, importPhotoEdit].forEach((imp) => {
+    [importCapture, importEdit, importReview, importResult, importPhotoEdit, importIdPhotoStudio].forEach((imp) => {
         try { imp().catch(() => { }); } catch { /* ignore */ }
     });
 };

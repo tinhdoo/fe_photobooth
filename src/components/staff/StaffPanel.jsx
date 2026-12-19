@@ -42,6 +42,8 @@ const StaffPanel = ({ onClose, embedded = false }) => {
     const [previewSession, setPreviewSession] = useState(null);
     const [extraPrintSession, setExtraPrintSession] = useState(null);
     const [extraCopies, setExtraCopies] = useState('1');
+    // Hộp "Kiểm tra / in bù": { session, copies, nhan } - nhan = số tờ đã nhận đủ chất lượng, null = chưa chọn.
+    const [doiSoat, setDoiSoat] = useState(null);
 
     const fetchSessions = async () => {
         setLoading(true);
@@ -59,25 +61,20 @@ const StaffPanel = ({ onClose, embedded = false }) => {
         fetchSessions();
     }, []);
 
-    const reprint = async (session, mode, requestedCopies = 1) => {
+    // Hỏi số tờ bằng hộp thoại TRONG trang, chọn bằng nút. Trước 0.0.46 dùng window.prompt: booth không có bàn phím để gõ, và hộp đó
+    // chặn cả trang nên nhịp tim dừng - nhân viên đi kiểm máy in vài phút là watchdog tưởng trang đơ, tắt Chrome giữa lượt của khách.
+    const moDoiSoat = (session) => {
+        if (['pending', 'waiting'].includes(session.printStatus)) return;
+        const copies = Math.max(1, Number(session.copies) || 1);
+        setDoiSoat({ session, copies, nhan: session.printStatus === 'failed' ? Math.min(copies, Number(session.da_in) || 0) : null });
+    };
+
+    const reprint = async (session, mode, requestedCopies = 1, confirmed = undefined) => {
         const copies = Number(requestedCopies || 0);
         if (!Number.isFinite(copies) || copies < 1) return;
-
-        let confirmed;
-        if (mode === 'retry') {
-            if (['pending', 'waiting'].includes(session.printStatus)) return;
-            const value = window.prompt(
-                'Kiểm tra máy và hàng đợi Windows, bảo đảm lệnh cũ không còn in. Đã nhận đủ chất lượng bao nhiêu tờ trong ' +
-                copies + ' tờ? Chỉ in bù phần thiếu. Nếu chưa chắc, bấm Hủy.',
-                session.printStatus === 'failed' ? String(session.da_in || 0) : '');
-            if (value === null) return;
-            if (!/^\d+$/.test(value.trim()) || Number(value) > copies) {
-                setMessage({ type: 'error', text: 'Số tờ không hợp lệ.' });
-                return;
-            }
-            confirmed = Number(value);
-        }
-        setPrintingId(`${session.uuid}-${mode}`);
+        if (mode === 'retry' && !(Number.isInteger(confirmed) && confirmed >= 0 && confirmed <= copies)) return;
+        // Theo mã LỆNH, không theo mã phiên: một phiên giờ có nhiều dòng (lệnh gốc + các lần in thêm).
+        setPrintingId(`${session.id}-${mode}`);
         setMessage(null);
         try {
             await axios.post(`/api/staff/sessions/${session.uuid}/reprint`, {
@@ -149,7 +146,7 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                     ) : (
                         <div className="space-y-3">
                             {sessions.map((session) => {
-                                const isPrinting = printingId?.startsWith(session.uuid) || ['pending', 'waiting'].includes(session.printStatus);
+                                const isPrinting = printingId?.startsWith(`${session.id}-`) || ['pending', 'waiting'].includes(session.printStatus);
                                 const previewUrl = session.previewUrl || session.finalImageUrl;
                                 return (
                                     <div key={session.id} className="grid grid-cols-[96px_1fr_auto] items-center gap-4 rounded-3xl border border-gray-100 bg-white p-4 shadow-sm">
@@ -200,7 +197,7 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                                             )}
                                             <button
                                                 disabled={(!session.canReprint && session.printStatus !== 'review') || isPrinting}
-                                                onClick={() => reprint(session, 'retry', session.copies || 1)}
+                                                onClick={() => moDoiSoat(session)}
                                                 className="inline-flex min-w-36 items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 font-black text-[#7B5E43] hover:bg-gray-50 disabled:opacity-40"
                                             >
                                                 <Printer size={18} />
@@ -265,6 +262,46 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                 </div>
             )}
 
+            {doiSoat && (
+                <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-6" onClick={() => setDoiSoat(null)}>
+                    <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+                        <h3 className="text-2xl font-black text-[#1a1a2e]">Kiểm tra / in bù</h3>
+                        <p className="mt-1 text-sm font-bold text-[#7B5E43]">{doiSoat.session.sessionId} · lệnh {doiSoat.copies} tờ</p>
+                        <p className="mt-4 text-base font-bold text-[#1a1a2e]">Đã nhận được mấy tờ in đẹp?</p>
+                        <p className="mt-1 text-sm font-semibold text-[#5E6B78]">Chắc chắn máy in không còn in lệnh cũ rồi mới chọn. Máy chỉ in bù phần thiếu.</p>
+                        <div className="mt-4 grid max-h-[45vh] grid-cols-5 gap-3 overflow-y-auto">
+                            {Array.from({ length: doiSoat.copies + 1 }, (_, so) => (
+                                <button
+                                    type="button"
+                                    key={so}
+                                    onClick={() => setDoiSoat((d) => ({ ...d, nhan: so }))}
+                                    className={`h-16 rounded-2xl text-2xl font-black active:scale-95 ${doiSoat.nhan === so ? 'bg-[#987351] text-white' : 'bg-[#FFF8E7] text-[#7B5E43]'}`}
+                                >
+                                    {so}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="mt-6 grid grid-cols-2 gap-3">
+                            <button type="button" onClick={() => setDoiSoat(null)} className="rounded-lg border border-gray-200 bg-white py-3 font-black text-[#7B5E43] hover:bg-gray-50">
+                                Hủy
+                            </button>
+                            <button
+                                type="button"
+                                disabled={doiSoat.nhan === null}
+                                onClick={() => {
+                                    const { session, copies, nhan } = doiSoat;
+                                    setDoiSoat(null);
+                                    reprint(session, 'retry', copies, nhan);
+                                }}
+                                className="rounded-lg bg-[#DDBF9B] py-3 font-black text-white hover:bg-[#cda87f] disabled:opacity-40"
+                            >
+                                {doiSoat.nhan === null ? 'Chọn số tờ' : doiSoat.nhan === doiSoat.copies ? 'Đã đủ, không in' : `In bù ${doiSoat.copies - doiSoat.nhan} tờ`}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {extraPrintSession && (
                 <div
                     className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-6"
@@ -280,15 +317,18 @@ const StaffPanel = ({ onClose, embedded = false }) => {
                         </p>
                         <label className="mt-5 block">
                             <span className="mb-2 block text-sm font-black text-[#1a1a2e]">Số bản in thêm</span>
-                            <input
-                                type="number"
-                                min="1"
-                                max="20"
-                                value={extraCopies}
-                                onChange={(event) => setExtraCopies(event.target.value)}
-                                className="h-14 w-full rounded-lg border border-gray-200 bg-white px-4 text-center text-2xl font-black text-[#1a1a2e] focus:border-[#DDBF9B] focus:outline-none"
-                                autoFocus
-                            />
+                            <div className="flex items-center gap-3">
+                                <button type="button" aria-label="Bớt" onClick={() => setExtraCopies((n) => String(Math.max(1, (parseInt(n, 10) || 1) - 1)))} className="h-14 w-16 shrink-0 rounded-lg bg-[#FFF8E7] text-3xl font-black text-[#7B5E43] active:scale-95">−</button>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    max="20"
+                                    value={extraCopies}
+                                    onChange={(event) => setExtraCopies(event.target.value)}
+                                    className="h-14 w-full rounded-lg border border-gray-200 bg-white px-4 text-center text-2xl font-black text-[#1a1a2e] focus:border-[#DDBF9B] focus:outline-none"
+                                />
+                                <button type="button" aria-label="Thêm" onClick={() => setExtraCopies((n) => String(Math.min(20, (parseInt(n, 10) || 0) + 1)))} className="h-14 w-16 shrink-0 rounded-lg bg-[#FFF8E7] text-3xl font-black text-[#7B5E43] active:scale-95">+</button>
+                            </div>
                         </label>
                         <div className="mt-6 grid grid-cols-2 gap-3">
                             <button

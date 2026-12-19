@@ -2,7 +2,7 @@ import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/
 import {
     requireAuth, requireActiveAdmin, checkAccount, hashPassword, verifyPassword, signToken, REMEMBER_TTL_SECONDS,
 } from '../lib/auth.js';
-import { clientIp, lockedSeconds, recordFailure, cleanupRateLimits } from '../lib/rateLimit.js';
+import { clientIp, docLuot, giayKhoa, chotLuot, cleanupRateLimits } from '../lib/rateLimit.js';
 import { randomInt } from 'node:crypto';
 import { congDau, doiDiem, truDauKhiDungMa, nvXem, nvSuaDau, nvXoaPin, adminTongQuan } from '../lib/tichDiem.js';
 
@@ -15,6 +15,18 @@ function randomPaymentCode() {
         code += alphabet[Math.floor(Math.random() * alphabet.length)];
     }
     return code;
+}
+
+// PostgREST trả tối đa ~1000 dòng một lần mà không báo -> đọc theo trang, kẻo kho / danh sách mã thiếu.
+async function docHet(trang, co = 1000, toiDa = 50) {
+    const het = [];
+    for (let i = 0; i < toiDa; i += 1) {
+        const { data, error } = await trang(i * co, (i + 1) * co - 1);
+        if (error) throw error;
+        het.push(...(data || []));
+        if ((data || []).length < co) break;
+    }
+    return het;
 }
 
 const MAX_PER_BATCH = 100;
@@ -85,6 +97,9 @@ async function generateCodes(req, res, supabase) {
 // Trước 2026-10-06 không giới hạn: mã 6 số, vài trăm mã trong kho -> trung bình vài nghìn lần thử là trúng
 // một mã còn hạn. Các booth cùng cửa hàng chung một IP -> ngưỡng đủ rộng cho khách gõ nhầm.
 const CODE_FAIL_LIMIT = 15;
+// Đếm theo TỪNG PHÒNG (device_id booth gửi kèm, từ 0.0.46): một phòng nghịch bàn phím 15 mã sai thì chỉ phòng đó bị khoá, trước đây
+// cả 3 phòng chung IP của quán cùng không dùng được mã đúng. Trần theo IP chặn kẻ dò mã đổi device_id.
+const CODE_FAIL_LIMIT_IP = 45;
 const CODE_FAIL_WINDOW_MS = 15 * 60 * 1000;
 
 async function validateCode(req, res, supabase) {
@@ -93,8 +108,18 @@ async function validateCode(req, res, supabase) {
         return json(res, 400, { valid: false, message: 'Vui lòng nhập mã thanh toán.' });
     }
 
-    const rateKey = `code:${clientIp(req)}`;
-    const khoa = await lockedSeconds(supabase, rateKey, CODE_FAIL_LIMIT);
+    const ip = clientIp(req);
+    const phong = String(req.body?.device_id || '').replace(/[^\w-]/g, '').slice(0, 64);
+    const khoaDem = [[`code:${ip}${phong ? `:${phong}` : ''}`, CODE_FAIL_LIMIT], [`code-ip:${ip}`, CODE_FAIL_LIMIT_IP]];
+    const [docs, { data, error }] = await Promise.all([
+        Promise.all(khoaDem.map(([k]) => docLuot(supabase, k))),
+        supabase.from('payment_codes').select('*').eq('code', code).maybeSingle(),
+    ]);
+    if (error) throw error;
+    // Đang bị khoá thì từ chối luôn, không cộng thêm vào bộ đếm nào.
+    let khoa = Math.max(...khoaDem.map(([k, han], i) => giayKhoa(docs[i], k, han)));
+    // Chỉ mã KHÔNG TỒN TẠI mới tính là lần sai.
+    if (!khoa) khoa = Math.max(...await Promise.all(khoaDem.map(([k, han], i) => chotLuot(supabase, k, han, CODE_FAIL_WINDOW_MS, !data, docs[i]))));
     if (khoa > 0) {
         return json(res, 429, {
             valid: false,
@@ -102,17 +127,7 @@ async function validateCode(req, res, supabase) {
         });
     }
 
-    const { data, error } = await supabase
-        .from('payment_codes')
-        .select('*')
-        .eq('code', code)
-        .maybeSingle();
-
-    if (error) throw error;
-    if (!data) {
-        await recordFailure(supabase, rateKey, CODE_FAIL_WINDOW_MS);
-        return json(res, 404, { valid: false, message: 'Mã thanh toán không tồn tại.' });
-    }
+    if (!data) return json(res, 404, { valid: false, message: 'Mã thanh toán không tồn tại.' });
     if (data.is_used) return json(res, 400, { valid: false, message: 'Mã thanh toán đã được sử dụng.' });
     if (data.expires_at && new Date(data.expires_at).getTime() < Date.now()) {
         return json(res, 400, { valid: false, message: 'Mã thanh toán đã hết hạn.' });
@@ -187,8 +202,15 @@ async function markCodeUsed(req, res, supabase) {
             .eq('used_at', data.used_at).select('id').maybeSingle();
         if (released.data) return json(res, 200, { success: true, paidInstead: late });
     }
-    // Mã voucher tích điểm SĐT: dùng xong thì thẻ của khách về 0 (dấu chỉ trừ khi mã thật sự được dùng).
-    if (data.loyalty_phone) await truDauKhiDungMa(supabase, data, sessionId);
+    // Mã voucher tích điểm SĐT: dùng xong thì thẻ của khách về 0 (dấu chỉ trừ khi mã thật sự được dùng). Thẻ không còn đủ
+    // dấu = máy khác vừa dùng voucher của CÙNG thẻ: huỷ mã này, khách trả cách khác (trước đây một thẻ ra hai voucher).
+    if (data.loyalty_phone && (await truDauKhiDungMa(supabase, data, sessionId)) === 'thieu_dau') {
+        const { error: huyLoi } = await supabase.from('payment_codes')
+            .update({ is_used: false, used_at: null, used_session_id: null, expires_at: new Date().toISOString() })
+            .eq('id', id).eq('is_used', true).eq('used_at', data.used_at);
+        if (huyLoi) console.error('[tich_diem] khong huy duoc ma thua', id, huyLoi);
+        return json(res, 400, { success: false, message: 'Thẻ tích điểm này vừa được dùng ở máy khác, voucher không còn hiệu lực.' });
+    }
     return json(res, 200, { success: true, code: data });
 }
 
@@ -214,12 +236,13 @@ async function getStock(req, res, supabase) {
     const claims = await requireActiveUser(req, res, supabase);
     if (!claims) return undefined; // chưa đăng nhập hoặc bị khóa
 
-    const { data, error } = await supabase
+    const data = await docHet((from, to) => supabase
         .from('payment_codes')
         .select('value, expires_at')   // KHÔNG select 'code'
         .eq('is_used', false)
-        .is('claimed_by', null);
-    if (error) throw error;
+        .is('claimed_by', null)
+        .order('id', { ascending: true })
+        .range(from, to));
 
     const now = Date.now();
     const map = {};
@@ -243,12 +266,14 @@ async function claimCode(req, res, supabase) {
     const value = Number(req.body?.value || 0);
     const nowIso = new Date().toISOString();
 
-    // Lấy vài ứng viên chưa dùng / chưa ai lấy / chưa hết hạn (ưu tiên tạo trước).
+    // Lấy vài ứng viên chưa dùng / chưa ai lấy / chưa hết hạn (ưu tiên tạo trước). Lọc hạn NGAY trong truy vấn: lọc sau khi đã
+    // lấy 10 mã cũ nhất thì 10 mã hết hạn nằm đầu là báo "Hết mã" dù kho còn.
     let query = supabase
         .from('payment_codes')
         .select('*')
         .eq('is_used', false)
         .is('claimed_by', null)
+        .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
         .order('created_at', { ascending: true })
         .limit(10);
     if (value > 0) query = query.eq('value', value);
@@ -264,6 +289,7 @@ async function claimCode(req, res, supabase) {
             .from('payment_codes')
             .update({ claimed_by: claims.u, claimed_at: nowIso })
             .eq('id', cand.id)
+            .eq('is_used', false)
             .is('claimed_by', null)
             .select()
             .maybeSingle();
@@ -412,26 +438,24 @@ async function login(req, res, supabase) {
     // Giới hạn đăng nhập SAI theo IP (trước 2026-10-06 thử mật khẩu không giới hạn, mật khẩu nhân viên
     // tối thiểu chỉ 6 ký tự).
     const rateKey = `login:${clientIp(req)}`;
-    const khoa = await lockedSeconds(supabase, rateKey, LOGIN_FAIL_LIMIT);
-    if (khoa > 0) {
-        return json(res, 429, { error: `Đăng nhập sai quá nhiều lần. Thử lại sau ${Math.ceil(khoa / 60)} phút.` });
-    }
-    const saiMatKhau = async () => {
-        await recordFailure(supabase, rateKey, LOGIN_FAIL_WINDOW_MS);
-        return json(res, 401, { error: 'Sai tên đăng nhập hoặc mật khẩu.' });
-    };
-
     // 1) Tài khoản trong DB.
-    const { data, error } = await supabase
-        .from('staff_accounts')
-        .select('*')
-        .eq('username', username)
-        .maybeSingle();
+    const [doc, { data, error }] = await Promise.all([
+        docLuot(supabase, rateKey),
+        supabase.from('staff_accounts').select('*').eq('username', username).maybeSingle(),
+    ]);
     if (error) throw error;
+    const khoaDangNhap = (giay) => json(res, 429, { error: `Đăng nhập sai quá nhiều lần. Thử lại sau ${Math.ceil(giay / 60)} phút.` });
+    const saiMatKhau = () => json(res, 401, { error: 'Sai tên đăng nhập hoặc mật khẩu.' });
+    let khoa = giayKhoa(doc, rateKey, LOGIN_FAIL_LIMIT);
+    if (khoa > 0) return khoaDangNhap(khoa);
+    const chot = (sai) => chotLuot(supabase, rateKey, LOGIN_FAIL_LIMIT, LOGIN_FAIL_WINDOW_MS, sai, doc);
 
     if (data) {
+        const dungMatKhau = data.active && verifyPassword(password, data.password_hash);
+        khoa = await chot(data.active && !dungMatKhau);
+        if (khoa > 0) return khoaDangNhap(khoa);
         if (!data.active) return json(res, 403, { error: 'Tài khoản đã bị khóa.' });
-        if (!verifyPassword(password, data.password_hash)) return saiMatKhau();
+        if (!dungMatKhau) return saiMatKhau();
         const token = signToken({ u: data.username, r: data.role }, ttl);
         return json(res, 200, {
             token,
@@ -445,7 +469,10 @@ async function login(req, res, supabase) {
     //    "phao cứu sinh"). Đặt ADMIN_USERNAME/ADMIN_PASSWORD trên Vercel.
     const envUser = globalThis.process?.env?.ADMIN_USERNAME;
     const envPass = globalThis.process?.env?.ADMIN_PASSWORD;
-    if (envUser && envPass && username === String(envUser).trim().toLowerCase() && password === envPass) {
+    const laPhaoCuuSinh = envUser && envPass && username === String(envUser).trim().toLowerCase() && password === envPass;
+    khoa = await chot(!laPhaoCuuSinh);
+    if (khoa > 0) return khoaDangNhap(khoa);
+    if (laPhaoCuuSinh) {
         const token = signToken({ u: username, r: 'admin' }, ttl);
         return json(res, 200, { token, username, display_name: 'Quản trị', role: 'admin' });
     }
@@ -572,7 +599,7 @@ async function deleteStaff(req, res, supabase) {
 // Xúc xắc trên menu và không lắc được; admin vẫn vào được để cài.
 // Bảng dice_rolls tạo bằng db/xuc_xac.sql.
 const KHOA_XUC_XAC = 'xuc_xac';
-const thieuBang = (error) => /Could not find the table|schema cache|does not exist|42P01/i.test(String(error?.message || error?.code || ''));
+const thieuBang = (error) => /Could not find the table|does not exist|42P01/i.test(String(error?.message || error?.code || ''));
 
 // Tỉ lệ % từng mặt (0..100, lẻ 1 chữ số), cộng lại phải đúng 100. Không hợp lệ -> null (= đều 1/6).
 function tyLeHopLe(raw) {
@@ -687,16 +714,16 @@ export default async function handler(req, res) {
         if (req.method === 'POST') {
             const action = String(req.body?.action || req.query?.action || '').trim();
             // --- mã thanh toán ---
-            if (action === 'generate') return generateCodes(req, res, supabase);
-            if (action === 'validate') return validateCode(req, res, supabase);
-            if (action === 'use') return markCodeUsed(req, res, supabase);
-            if (action === 'stock') return getStock(req, res, supabase);
-            if (action === 'claim') return claimCode(req, res, supabase);
-            if (action === 'set-session') return setCodeSession(req, res, supabase);
-            if (action === 'set-note') return setCodeNote(req, res, supabase);
-            if (action === 'cleanup') return cleanupPaymentCodes(req, res, supabase);
+            if (action === 'generate') return await generateCodes(req, res, supabase);
+            if (action === 'validate') return await validateCode(req, res, supabase);
+            if (action === 'use') return await markCodeUsed(req, res, supabase);
+            if (action === 'stock') return await getStock(req, res, supabase);
+            if (action === 'claim') return await claimCode(req, res, supabase);
+            if (action === 'set-session') return await setCodeSession(req, res, supabase);
+            if (action === 'set-note') return await setCodeNote(req, res, supabase);
+            if (action === 'cleanup') return await cleanupPaymentCodes(req, res, supabase);
             // --- xúc xắc ưu đãi ---
-            if (action === 'dice-roll') return lacXucXac(req, res, supabase);
+            if (action === 'dice-roll') return await lacXucXac(req, res, supabase);
             // --- tích điểm SĐT (lib/tichDiem.js). Booth không đăng nhập: td-cong / td-doi tự kiểm lượt chụp, PIN. ---
             if (action === 'td-cong' || action === 'td-doi') {
                 const kq = action === 'td-cong' ? await congDau(supabase, req.body) : await doiDiem(supabase, req);
@@ -712,25 +739,25 @@ export default async function handler(req, res) {
                             : await adminTongQuan(supabase);
                 return json(res, kq.status, kq.body);
             }
-            if (action === 'dice-config') return luuCauHinhXucXac(req, res, supabase);
+            if (action === 'dice-config') return await luuCauHinhXucXac(req, res, supabase);
             // --- tài khoản nhân viên ---
-            if (action === 'login') return login(req, res, supabase);
-            if (action === 'staff-list') return listStaff(req, res, supabase);
-            if (action === 'staff-create') return createStaff(req, res, supabase);
-            if (action === 'staff-toggle') return toggleStaff(req, res, supabase);
-            if (action === 'staff-reset') return resetStaffPassword(req, res, supabase);
-            if (action === 'staff-rename') return renameStaff(req, res, supabase);
-            if (action === 'staff-delete') return deleteStaff(req, res, supabase);
+            if (action === 'login') return await login(req, res, supabase);
+            if (action === 'staff-list') return await listStaff(req, res, supabase);
+            if (action === 'staff-create') return await createStaff(req, res, supabase);
+            if (action === 'staff-toggle') return await toggleStaff(req, res, supabase);
+            if (action === 'staff-reset') return await resetStaffPassword(req, res, supabase);
+            if (action === 'staff-rename') return await renameStaff(req, res, supabase);
+            if (action === 'staff-delete') return await deleteStaff(req, res, supabase);
             return json(res, 400, { error: 'Invalid action' });
         }
 
         if (req.method !== 'GET') return methodNotAllowed(res);
 
         const getAction = String(req.query?.action || '').trim();
-        if (getAction === 'cleanup') return cleanupPaymentCodes(req, res, supabase);
-        if (getAction === 'staff-list') return listStaff(req, res, supabase);
-        if (getAction === 'stock') return getStock(req, res, supabase);
-        if (getAction === 'dice-list') return lichSuXucXac(req, res, supabase);
+        if (getAction === 'cleanup') return await cleanupPaymentCodes(req, res, supabase);
+        if (getAction === 'staff-list') return await listStaff(req, res, supabase);
+        if (getAction === 'stock') return await getStock(req, res, supabase);
+        if (getAction === 'dice-list') return await lichSuXucXac(req, res, supabase);
         if (getAction === 'dice-config') {
             const claims = await requireActiveUser(req, res, supabase);
             if (!claims) return undefined;
@@ -746,16 +773,11 @@ export default async function handler(req, res) {
 
         // Nhân viên CHỈ thấy mã DO MÌNH đã lấy (không thấy kho / mã người khác) -> buộc phải
         // "Lấy mã" để có mã, đảm bảo truy vết. Admin thấy toàn bộ.
-        let listQuery = supabase
-            .from('payment_codes')
-            .select('*')
-            .order('created_at', { ascending: false });
-        if (claims.r !== 'admin') listQuery = listQuery.eq('claimed_by', claims.u);
-
-        const { data, error } = await listQuery;
-        if (error) throw error;
-
-        let rows = Array.isArray(data) ? data : [];
+        let rows = await docHet((from, to) => {
+            let q = supabase.from('payment_codes').select('*');
+            if (claims.r !== 'admin') q = q.eq('claimed_by', claims.u);
+            return q.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
+        });
         // Kèm TÊN HIỂN THỊ của nhân viên đã lấy mã (claimed_by lưu username -> map display_name).
         const usernames = [...new Set(rows.map((r) => r.claimed_by).filter(Boolean))];
         if (usernames.length) {

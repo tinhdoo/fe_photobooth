@@ -4,6 +4,7 @@ import { getDeviceId, getDeviceName, setDeviceName } from '../utils/deviceId';
 import { isSupabaseBrowserConfigured, supabase } from '../services/supabaseClient';
 import { API_URL, CLOUD_API_URL } from '../config/api';
 import { guiLaiInThemConKet } from '../utils/inThem';
+import { baoDangVe } from '../utils/guiAnh';
 import { guiLaiLuotConKet } from '../utils/khoDoanhThu';
 import { cheDoLuot, layLuotDeKhoiPhuc, layTruong, luuLuotDangDo, xoaLuotDangDo, TRUONG_DA_TRA, TRUONG_LUOT } from '../utils/luotDangDo';
 const WorkflowContext = createContext();
@@ -15,7 +16,8 @@ const cloudApiPath = (path) => `${CLOUD_API_URL}${path}`;
 // này xong (có trần thời gian) trước khi reload -> không mất ảnh lẻ/video nếu khách bấm "Về
 // trang chủ" hoặc hết giờ trước khi upload nền hoàn tất.
 let pendingMediaUpload = null;
-export const setPendingMediaUpload = (promise) => { pendingMediaUpload = promise; };
+let guiPhanDaTai = null; // gửi phần đã tải được khi phải tải lại trang giữa chừng (Edit)
+export const setPendingMediaUpload = (promise, guiSom = null) => { pendingMediaUpload = promise; guiPhanDaTai = guiSom; };
 // Thêm một việc nền nữa (vd ghi doanh thu IN THÊM ở màn Kết quả) mà KHÔNG bỏ việc đang chờ của Edit.
 export const themViecNen = (promise) => {
     pendingMediaUpload = pendingMediaUpload ? Promise.allSettled([pendingMediaUpload, promise]) : promise;
@@ -510,7 +512,10 @@ export const WorkflowProvider = ({ children }) => {
                 const res = await fetch(apiPath('/api/devices/heartbeat'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ deviceId: activeDeviceId, name: deviceName })
+                    body: JSON.stringify({ deviceId: activeDeviceId, name: deviceName }),
+                    // Có hạn: backend treo thì mỗi phút một nhịp tim giữ thêm một trong 6 kết nối của Chrome, vài phút là
+                    // lệnh in / máy đọc tiền không gọi được nữa.
+                    signal: AbortSignal.timeout?.(20000), // Chrome < 103 không có: gửi không hạn như trước
                 });
 
                 if (res.ok) {
@@ -827,9 +832,6 @@ export const WorkflowProvider = ({ children }) => {
     }, [coDemGio]);
 
     // --- Điều khiển Live View Canon theo bước ---
-    // Bật từ bước Thanh toán (step 3) để khi vào Chụp (step 4) có hình ngay; tắt khi ở
-    // Welcome/Source/Layout để máy ảnh nghỉ (đỡ nóng, đỡ hao). Bỏ qua trang album/upload
-    // và các chế độ camera khác 'canon'.
     useEffect(() => {
         const path = typeof window !== 'undefined' ? window.location.pathname : '';
         if (['/album/', '/m/upload/', '/r/'].some((p) => path.startsWith(p))) return;
@@ -841,12 +843,9 @@ export const WorkflowProvider = ({ children }) => {
             return;
         }
 
-        // Giữ live view SỐNG LIÊN TỤC trong VÙNG CHỤP: Thanh toán(3) -> Chuẩn bị(3.5) -> Chụp(4)
-        // -> Review(5). Nhờ vậy chụp lại từ Review là TỨC THÌ (camera luôn ấm, không warm lại, và
-        // Review có thể bỏ qua màn Chuẩn bị). Sang Edit(6)/Result(7) và các bước <3 -> TẮT hẳn cho
-        // máy NGHỈ suốt lúc chỉnh/in/hiện QR (phần dài nhất) -> đỡ nóng hơn cả cách cũ (vốn để LV
-        // trôi tới khi idle-off 2 phút). Event mode không có Thanh toán nên pre-warm từ Layout(2).
-        const startSteps = isEventMode ? [2, 3.5, 4, 5] : [3, 3.5, 4, 5];
+        // Bật từ Chọn bố cục, giữ qua Chọn số lượng (cũng là điểm bắt đầu của ảnh thẻ)
+        // đến hết Review. Tắt ở màn chờ, chỉnh ảnh và kết quả để máy nghỉ.
+        const startSteps = [2, 2.5, 3, 3.5, 4, 5];
         if (startSteps.includes(currentStep)) {
             controlCanonLiveView('start-liveview');
         } else {
@@ -857,6 +856,7 @@ export const WorkflowProvider = ({ children }) => {
     const resetSession = async () => {
         // Tắt live view trước khi reload để máy ảnh về trạng thái chờ (kết thúc phiên).
         controlCanonLiveView('stop-liveview');
+        baoDangVe();
         // Chờ upload ảnh gốc/video ở nền xong (tối đa CHO_TAI_NEN_MS) để KHÔNG mất ảnh khi reload. Reload
         // sẽ hủy mọi request đang chạy -> nếu bỏ qua bước chờ này, ảnh lẻ/video có thể mất.
         if (pendingMediaUpload) {
@@ -864,7 +864,13 @@ export const WorkflowProvider = ({ children }) => {
             // reload luôn, không chớp overlay.
             const showTimer = setTimeout(() => setSavingBeforeReset(true), 250);
             try {
-                await Promise.race([pendingMediaUpload, new Promise((resolve) => setTimeout(resolve, CHO_TAI_NEN_MS))]);
+                const chuaGan = await Promise.race([
+                    pendingMediaUpload.then((kq) => kq === false, () => true),
+                    new Promise((resolve) => setTimeout(() => resolve(true), CHO_TAI_NEN_MS)),
+                ]);
+                if (chuaGan && guiPhanDaTai) {
+                    await Promise.race([guiPhanDaTai(), new Promise((resolve) => setTimeout(resolve, 10000))]);
+                }
             } catch {
                 // ignore -> vẫn reload
             }

@@ -686,7 +686,11 @@ const Capture = () => {
         if (daSangRef.current) return;
         advanceTimersRef.current.forEach((t) => clearTimeout(t));
         advanceTimersRef.current = [];
-        const coAnh = Math.max(soAnhRef.current, count) > 0 || isRetakeMode;
+        // "Chụp lại tất cả" lúc sắp hết giờ: chưa kịp chụp tấm mới nhưng bộ ảnh cũ vẫn còn (retakeBackup), màn Chọn ảnh tự lấy
+        // lại. Trước 0.0.46 báo "Máy ảnh gặp sự cố" và đứng chờ nhân viên.
+        const boCu = sessionData.retakeBackup;
+        const conAnhCu = [...(boCu?.photos || []), ...(boCu?.captured || [])].some(Boolean);
+        const coAnh = Math.max(soAnhRef.current, count) > 0 || isRetakeMode || conAnhCu;
         if (!coAnh && cameraMode !== 'webcam') {
             ghiLoi('het_gio_khong_anh', 'Hết giờ chụp mà chưa chụp được tấm nào');
             setKhongCoAnh(true);

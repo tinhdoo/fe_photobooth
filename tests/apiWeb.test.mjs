@@ -1,0 +1,373 @@
+// Lỗi logic API rà ra 2026-12-18. Chạy trên Supabase giả (tests/gia/supabase.mjs) với thư viện supabase-js thật.
+// API_GOC=<thư mục khác> để chạy cùng bộ test trên bản API cũ.
+import test, { beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { bang, kho, tuyChinh, lamMoi, goi } from './gia/supabase.mjs';
+
+const goc = path.resolve(process.env.API_GOC || '.');
+const nap = (p) => import(pathToFileURL(path.join(goc, p)).href);
+const { signToken } = await nap('lib/auth.js');
+const admin = { authorization: `Bearer ${signToken({ u: 'sep', r: 'admin' })}` };
+const [config, frames, webhook, orders, codes, revenue, sessions] = (await Promise.all(
+    ['config', 'frames', 'sepay-webhook', 'sepay-orders', 'codes', 'revenue', 'sessions'].map((t) => nap(`api/${t}.js`)),
+)).map((m) => m.default);
+const { docLuot, chotLuot } = await nap('lib/rateLimit.js');
+
+const im = console.log; console.log = () => {};
+test.after(() => { console.log = im; });
+beforeEach(lamMoi);
+const luc = (phut) => new Date(Date.now() + phut * 60000).toISOString();
+const app = () => bang.app_configs.find((r) => r.key === 'app').config;
+const datApp = (c) => { bang.app_configs = [{ key: 'app', config: c, updated_at: luc(-60) }]; };
+
+// ---------------------------------------------------------------- cấu hình
+test('lưu cấu hình và tải khung cùng lúc không làm mất thay đổi của nhau', async () => {
+    for (let i = 0; i < 8; i += 1) {
+        datApp({ price: 70000, price_schedule: '[]' });
+        tuyChinh.tre = 15;
+        await Promise.all([
+            goi(config, { body: { price: 80000 }, headers: admin }),
+            ...['a', 'b', 'c'].map((t) => goi(frames, { body: { boxes: [{ x: 1 }] }, query: { layout: 'strip_4', name: `${t}.png`, resource: 'config' }, headers: admin })),
+            goi(revenue, { body: { action: 'hide_booth', device_id: 'P9' }, headers: admin }),
+        ]);
+        assert.equal(app().price, 80000);
+        assert.deepEqual(app().hidden_booths, ['P9']);
+        assert.ok(app().frame_revision);
+    }
+});
+
+test('client không ghi đè được khoá do server quản lý (booth đã ẩn hiện lại)', async () => {
+    datApp({ price: 70000, hidden_booths: ['P9'], revenue_reset_at: 'x', price_updated_at: 'cu' });
+    await goi(config, { body: { countdown: 8, hidden_booths: [], revenue_reset_at: null, price_updated_at: 'gia' }, headers: admin });
+    assert.deepEqual(app().hidden_booths, ['P9']);
+    assert.equal(app().revenue_reset_at, 'x');
+    assert.equal(app().price_updated_at, 'cu');
+    assert.equal(app().countdown, 8);
+});
+
+test('database lỗi tạm thì báo lỗi, không trả giá mặc định cho booth chép về', async () => {
+    datApp({ price: 70000 });
+    tuyChinh.loiBang = (t) => t === 'app_configs';
+    const kq = await goi(config, { method: 'GET' });
+    assert.equal(kq.status, 500);
+});
+
+// ---------------------------------------------------------------- khung
+const coKhung = () => {
+    kho.set('tomato/frames/strip_4/moi.png', { buf: Buffer.from('x'), luc: luc(0) });
+    kho.set('tomato/frames/strip_4/cu.png', { buf: Buffer.from('x'), luc: luc(-99) });
+    kho.set('tomato/frames/strip_4/cu.png.config.json', { buf: Buffer.from('{"boxes":[{"x":1}]}'), luc: luc(-98) });
+};
+test('thêm / sửa / xoá khung và sticker đều đòi admin', async () => {
+    coKhung();
+    const q = { layout: 'strip_4', name: 'cu.png' };
+    for (const r of [
+        { method: 'DELETE', query: q }, { method: 'DELETE', query: { kind: 'sticker', name: 'a.png' } },
+        { query: { ...q, resource: 'config' }, body: { boxes: [{ x: 9 }] } }, { query: { ...q, resource: 'overlay' } },
+        { query: { kind: 'sticker' }, body: { action: 'rename' } }, { query: { layout: 'strip_4' } },
+    ]) assert.equal((await goi(frames, r)).status, 401, JSON.stringify(r));
+    assert.equal(kho.size, 3);
+    assert.equal((await goi(frames, { method: 'DELETE', query: q, headers: { authorization: `Bearer ${signToken({ u: 'nv', r: 'staff' })}` } })).status, 403);
+    assert.equal((await goi(frames, { method: 'DELETE', query: q, headers: admin })).status, 200);
+});
+
+test('booth không nhận khung chưa có ô; admin vẫn thấy', async () => {
+    coKhung();
+    const booth = await goi(frames, { method: 'GET', query: { layout: 'strip_4' } });
+    assert.deepEqual(booth.body.map((f) => f.name), ['cu.png']);
+    const ad = await goi(frames, { method: 'GET', query: { layout: 'strip_4', tat_ca: '1' } });
+    assert.deepEqual(ad.body.map((f) => [f.name, f.has_config]), [['moi.png', false], ['cu.png', true]]);
+    kho.set('tomato/frames/id_photo_mixed/t.png', { buf: Buffer.from('x'), luc: luc(0) });
+    assert.equal((await goi(frames, { method: 'GET', query: { layout: 'id_photo_mixed' } })).body.length, 1);
+});
+
+test('khung tên có ký tự lạ (đưa thẳng lên storage) mà đã có ô thì booth vẫn thấy', async () => {
+    kho.set('tomato/frames/strip_4/khung (1).png', { buf: Buffer.from('x'), luc: luc(0) });
+    kho.set('tomato/frames/strip_4/khung _1_.png.config.json', { buf: Buffer.from('{"boxes":[{"x":1}]}'), luc: luc(0) });
+    assert.equal((await goi(frames, { method: 'GET', query: { layout: 'strip_4' } })).body.length, 1);
+    const o = await goi(frames, { method: 'GET', query: { layout: 'strip_4', name: 'khung (1).png', resource: 'config' } });
+    assert.equal(o.body.boxes.length, 1);
+});
+
+test('hơn 1000 file trong thư mục khung: khung cũ không bị coi là chưa có ô', async () => {
+    for (let i = 0; i < 450; i += 1) for (const d of ['', '.thumb.png', '.config.json']) {
+        kho.set(`tomato/frames/grid_2/k${i}.png${d}`, { buf: Buffer.from('{"boxes":[{"x":1}]}'), luc: luc(-i - 1) });
+    }
+    assert.equal((await goi(frames, { method: 'GET', query: { layout: 'grid_2' } })).body.length, 450);
+});
+
+test('đọc ô ảnh: thiếu file thì rỗng, storage lỗi thì báo lỗi chứ không trả rỗng', async () => {
+    coKhung();
+    const doc = (name) => goi(frames, { method: 'GET', query: { layout: 'strip_4', name, resource: 'config' } });
+    assert.deepEqual((await doc('moi.png')).body.boxes, []);
+    assert.equal((await doc('cu.png')).body.boxes.length, 1);
+    tuyChinh.loiKho = (viec) => viec === 'doc';
+    assert.equal((await doc('cu.png')).status, 502);
+});
+
+// ---------------------------------------------------------------- chuyển khoản
+const don = (amount = 60000, them = {}) => { bang.payments = [{ id: 'p1', code: 'TOMA12345678', amount, status: 'pending', session_id: 'L1', raw_payload: { device_id: 'P1' }, created_at: luc(-1), ...them }]; return bang.payments[0]; };
+const ck = (id, so, headers = { 'x-api-key': 'khoa-sepay-test' }) => goi(webhook, { body: { id, transferAmount: so, transferType: 'in', content: 'TOMA12345678', referenceCode: `FT${id}` }, headers });
+const hoi = async () => (await goi(orders, { method: 'GET', query: { code: 'TOMA12345678' } })).body;
+
+test('hai bạn chia đôi đơn: booth biết còn thiếu, đủ tổng thì lượt chạy', async () => {
+    const p = don();
+    await ck(1, 30000);
+    assert.equal((await hoi()).status, 'pending');
+    assert.equal((await hoi()).da_nhan, 30000);
+    await ck(1, 30000); // SePay gửi lại
+    assert.equal((await hoi()).da_nhan, 30000);
+    await ck(2, 30000);
+    assert.deepEqual([(await hoi()).status, (await hoi()).received], ['paid', 60000]);
+    assert.ok(p.paid_at);
+    assert.equal(p.raw_payload.device_id, 'P1');
+});
+
+test('nhiều webhook tới cùng lúc không mất khoản nào', async () => {
+    don(); tuyChinh.tre = 10;
+    const kq = await Promise.all([1, 2, 3, 4].map((i) => ck(i, 15000)));
+    assert.ok(kq.every((k) => k.status === 200));
+    assert.equal((await hoi()).received, 60000);
+    assert.equal(bang.payments[0].raw_payload.transfers.length, 4);
+});
+
+test('đơn đã trả mà có người chuyển nữa: ghi lại, Doanh thu hiện tiền thừa', async () => {
+    don();
+    await ck(1, 60000); await ck(1, 60000); await ck(2, 60000);
+    assert.equal((await hoi()).received, 120000);
+    const r = await goi(revenue, { method: 'GET', headers: admin });
+    assert.deepEqual([r.body.totalRevenue, r.body.transactions[0].tien_thua], [60000, 60000]);
+});
+
+test('đơn ghi theo cách cũ (underpaid, transfer) vẫn cộng tiếp đúng', async () => {
+    don(60000, { raw_payload: { device_id: 'P1', underpaid: [{ id: 7, transferAmount: 20000 }] } });
+    await ck(8, 40000);
+    assert.equal((await hoi()).received, 60000);
+    don(60000, { status: 'paid', raw_payload: { transfer: { id: 1, transferAmount: 60000 } } });
+    await ck(1, 60000);
+    assert.equal((await hoi()).received, 60000);
+});
+
+// ---------------------------------------------------------------- mã, giới hạn thử, tích điểm
+test('lấy mã: mã hết hạn nằm đầu không làm báo hết kho', async () => {
+    bang.payment_codes = [
+        ...Array.from({ length: 12 }, (_, i) => ({ id: `cu${i}`, code: `1000${i}`, value: 70000, is_used: false, claimed_by: null, expires_at: luc(-60), created_at: luc(-900 + i) })),
+        { id: 'con', code: '222222', value: 70000, is_used: false, claimed_by: null, expires_at: null, created_at: luc(-5) },
+    ];
+    const kq = await goi(codes, { body: { action: 'claim', value: 70000 }, headers: admin });
+    assert.deepEqual([kq.status, kq.body.code?.code], [200, '222222']);
+});
+
+test('dò mã song song: không quá 15 lần được thử; mã đúng không bị tính', async () => {
+    bang.payment_codes = [{ id: 'a', code: '123456', value: 50000, is_used: false }];
+    tuyChinh.tre = 5;
+    for (let i = 0; i < 20; i += 1) assert.equal((await goi(codes, { body: { action: 'validate', code: '123456' } })).status, 200);
+    const kq = await Promise.all(Array.from({ length: 60 }, (_, i) => goi(codes, { body: { action: 'validate', code: String(900000 + i) } })));
+    assert.ok(kq.filter((k) => k.status === 404).length <= 15, `duoc thu ${kq.filter((k) => k.status === 404).length}`);
+    for (let i = 0; i < 20; i += 1) await goi(codes, { body: { action: 'validate', code: '999999' } });
+    assert.equal((await goi(codes, { body: { action: 'validate', code: '123456' } })).status, 429);
+});
+
+test('dò mã song song trúng mã thật: lần trúng cũng phải giành được lượt, không lộ khi đã quá giới hạn', async () => {
+    let lo = 0;
+    for (let v = 0; v < 12; v += 1) {
+        lamMoi(); tuyChinh.tre = 4;
+        bang.payment_codes = [{ id: 'a', code: '123456', value: 50000, is_used: false }];
+        const kq = await Promise.all(Array.from({ length: 80 }, (_, i) => goi(codes, { body: { action: 'validate', code: i === 60 ? '123456' : String(900000 + i) } })));
+        assert.ok(kq.filter((k) => k.status !== 429).length <= 16);
+        if (kq[60].status === 200) lo += 1;
+    }
+    assert.ok(lo < 12, `lan nao cung lo: ${lo}`);
+});
+
+test('bảng rate_limits lỗi thì không chặn khách', async () => {
+    tuyChinh.loiBang = (t) => t === 'rate_limits';
+    bang.payment_codes = [{ id: 'a', code: '123456', value: 50000, is_used: false }];
+    const cu = console.error; console.error = () => {};
+    assert.equal((await goi(codes, { body: { action: 'validate', code: '123456' } })).status, 200);
+    console.error = cu;
+});
+
+test('hết cửa sổ khoá thì thử lại được', async () => {
+    const { createClient } = await import('@supabase/supabase-js');
+    const sb = createClient(process.env.SUPABASE_URL, 'x');
+    bang.rate_limits = [{ key: 'k', count: 15, reset_at: luc(5) }];
+    const thu = async (sai) => chotLuot(sb, 'k', 15, 60000, sai, await docLuot(sb, 'k'));
+    assert.ok(await thu(false) > 0);
+    bang.rate_limits[0].reset_at = luc(-1);
+    assert.equal(await thu(true), 0);
+    assert.equal(bang.rate_limits[0].count, 1);
+    assert.equal(await thu(false), 0); // lần đúng không tốn lượt
+    assert.equal(bang.rate_limits[0].count, 1);
+});
+
+test('một thẻ tích điểm: hai voucher dùng cùng lúc thì chỉ một cái được', async () => {
+    const the = { phone: '0905123456', stamps: 10, updated_at: luc(-9), last_stamp_at: luc(-9) };
+    const ma = (id, stamps) => ({ id, code: id, value: stamps * 10000, is_used: false, loyalty_phone: the.phone, loyalty_stamps: stamps, expires_at: luc(20) });
+    for (let i = 0; i < 12; i += 1) {
+        lamMoi(); tuyChinh.tre = 8;
+        bang.loyalty_cards = [{ ...the }]; bang.payment_codes = [ma('111111', 10), ma('222222', 10)]; bang.loyalty_log = [];
+        const kq = await Promise.all([['111111', 'L1'], ['222222', 'L2']].map(([id, s]) => goi(codes, { body: { action: 'use', id, session_id: s, due: 100000 } })));
+        assert.deepEqual(kq.map((k) => k.status).sort(), [200, 400]);
+        assert.equal(bang.payment_codes.filter((c) => c.is_used).length, 1);
+        assert.equal(bang.loyalty_cards[0].stamps, 0);
+    }
+    // gửi lại của chính lượt đã dùng vẫn thành công
+    const dung = bang.payment_codes.find((c) => c.is_used);
+    assert.equal((await goi(codes, { body: { action: 'use', id: dung.id, session_id: dung.used_session_id } })).status, 200);
+});
+
+test('database lỗi khi dùng mã: trả 500 có CORS, không văng ra ngoài', async () => {
+    tuyChinh.loiBang = (t) => t === 'payment_codes';
+    const cu = console.error; console.error = () => {};
+    const kq = await goi(codes, { body: { action: 'use', id: 'a' } });
+    console.error = cu;
+    assert.equal(kq.status, 500);
+    assert.equal(kq.headers['Access-Control-Allow-Origin'], '*');
+});
+
+test('sai PIN tích điểm 5 lần thì khoá; dò song song không vượt; chưa cài bảng thì không bị khoá oan', async () => {
+    const { hashPassword } = await nap('lib/auth.js');
+    bang.loyalty_cards = [{ phone: '0905123456', stamps: 10, pin_hash: hashPassword('1234'), updated_at: luc(-9), last_stamp_at: luc(-9) }];
+    const doi = (pin) => goi(codes, { body: { action: 'td-doi', phone: '0905123456', pin } });
+    for (let i = 0; i < 6; i += 1) assert.equal((await doi('1234')).status, 200);
+    tuyChinh.tre = 5;
+    const kq = await Promise.all(Array.from({ length: 30 }, (_, i) => doi(String(5000 + i))));
+    assert.ok(kq.filter((k) => k.status === 401).length <= 5);
+    for (let i = 0; i < 6; i += 1) await doi('9999');
+    assert.equal((await doi('1234')).status, 429);
+    lamMoi();
+    for (let i = 0; i < 8; i += 1) assert.equal((await goi(codes, { body: { action: 'td-doi', phone: '0905000000', pin: '1' } })).status, i < 20 ? 404 : 429);
+});
+
+// ---------------------------------------------------------------- doanh thu
+const VN = (s) => new Date(`${s}+07:00`).toISOString();
+const ngay = (d, them = {}) => goi(revenue, { method: 'GET', headers: admin, query: { startDate: VN(`${d}T00:00:00`), endDate: VN(`${d}T23:59:59`), ...them } });
+test('lượt QR trả 23:49, lưu 00:01 chỉ tính một ngày', async () => {
+    bang.payments = [{ id: 'p', code: 'TOMA1', session_id: 'L1', amount: 60000, status: 'paid', paid_at: VN('2026-12-17T23:49:00'), created_at: VN('2026-12-17T23:47:00'), raw_payload: {} }];
+    bang.photo_sessions = [{ id: 1, uuid: 'L1', amount: 60000, payment_method: 'qr', created_at: VN('2026-12-18T00:01:00'), meta_data: {} }];
+    const [a, b] = [await ngay('2026-12-17'), await ngay('2026-12-18')];
+    assert.equal(a.body.totalRevenue + b.body.totalRevenue, 60000);
+});
+
+test('ngân hàng báo trễ: lượt hôm trước, đơn QR thành đã trả hôm sau, vẫn chỉ tính một ngày', async () => {
+    bang.payments = [{ id: 'p', code: 'TOMA1', session_id: 'L1', amount: 60000, status: 'paid', paid_at: VN('2026-12-18T01:10:00'), created_at: VN('2026-12-17T22:00:00'), raw_payload: {} }];
+    bang.photo_sessions = [{ id: 1, uuid: 'L1', amount: 60000, payment_method: 'cash', created_at: VN('2026-12-17T22:06:00'), meta_data: { cash_inserted: 60000 } }];
+    const [a, b] = [await ngay('2026-12-17'), await ngay('2026-12-18')];
+    assert.deepEqual([a.body.totalRevenue, b.body.totalRevenue], [60000, 0]);
+    assert.equal(a.body.transactions[0].tien_thua, 60000);
+});
+
+test('lọc Tiền mặt gồm lượt trả kết hợp và chỉ cộng phần tiền mặt', async () => {
+    const l = (uuid, payment_method, amount, meta_data) => ({ id: uuid, uuid, amount, payment_method, created_at: VN('2026-12-18T10:00:00'), meta_data });
+    bang.photo_sessions = [
+        l('a', 'cash', 60000, { cash_inserted: 60000 }),
+        l('b', 'cash+qr', 100000, { cash_inserted: 40000, qr_paid: 60000 }),
+        l('c', 'code+cash', 70000, { cash_inserted: 20000, payment_code: 'X', payment_code_value: 50000, payment_code_applied: 50000 }),
+        l('d', 'qr', 60000, {}), l('e', 'code', 50000, { payment_code: 'Y', payment_code_applied: 50000 }),
+    ];
+    const cash = await ngay('2026-12-18', { paymentMethod: 'cash' });
+    assert.equal(cash.body.totalRevenue, 120000);
+    assert.deepEqual(cash.body.transactions.map((t) => t.id).sort(), ['a', 'b', 'c']);
+    assert.equal((await ngay('2026-12-18', { paymentMethod: 'qr' })).body.totalRevenue, 120000);
+    assert.equal((await ngay('2026-12-18')).body.totalRevenue, 340000);
+});
+
+// ---------------------------------------------------------------- lượt chụp, album
+const luu = (body) => goi(sessions, { body: { session_id: 'L1', amount: 60000, payment_method: 'cash', ...body } });
+test('gửi bù mang giờ khách chụp; bản thường không chỉnh được giờ', async () => {
+    const homQua = Date.now() - 26 * 3600000;
+    await luu({ chup_luc: homQua, meta_data: { gui_bu: true } });
+    assert.equal(Date.parse(bang.photo_sessions[0].created_at), homQua);
+    await luu({ session_id: 'L2', chup_luc: homQua, meta_data: {} });
+    assert.ok(Date.now() - Date.parse(bang.photo_sessions[1].created_at) < 5000);
+    await luu({ session_id: 'L3', chup_luc: Date.now() + 1e7, meta_data: { gui_bu: true } });
+    assert.ok(Date.parse(bang.photo_sessions[2].created_at) <= Date.now());
+});
+
+test('trang tải lại giữa lượt: bản đầy đủ sau bản dự phòng vẫn có khung, tiền không đổi', async () => {
+    await luu({ meta_data: { gui_bu: true, device_id: 'P1', cash_inserted: 60000 } });
+    await luu({ amount: 1, composite_url: 'https://r2/c.jpg', meta_data: { device_id: 'P1', cash_inserted: 0, frame_url: 'https://r2/k.png', frame_config: { boxes: [1] } } });
+    const d = bang.photo_sessions[0];
+    assert.equal(d.amount, 60000);
+    assert.equal(d.meta_data.cash_inserted, 60000);
+    assert.equal(d.meta_data.frame_url, 'https://r2/k.png');
+    assert.equal(d.meta_data.gui_bu, undefined);
+    await luu({ meta_data: { frame_url: 'https://xau/x.png' } });
+    assert.equal(bang.photo_sessions[0].meta_data.frame_url, 'https://r2/k.png');
+});
+
+test('ảnh tải hỏng: không lưu địa chỉ nội bộ của booth, giữ chỗ và điền bù được', async () => {
+    await luu({ photos: [{ url: 'blob:http://localhost/1', video_url: null }, { url: 'https://r2/2.jpg' }] });
+    assert.deepEqual(bang.photo_sessions[0].photos.map((p) => p.url), [null, 'https://r2/2.jpg']);
+    await luu({ photos: [{ url: 'https://r2/1.jpg' }, { url: 'https://xau/2.jpg' }] });
+    assert.deepEqual(bang.photo_sessions[0].photos.map((p) => p.url), ['https://r2/1.jpg', 'https://r2/2.jpg']);
+    // Gửi sớm mới có ảnh, bản đủ tới sau có thêm video: điền video, không đụng ảnh đã có.
+    await luu({ photos: [{ url: 'https://xau/1.jpg', video_url: 'https://r2/1.webm', video_public_id: 'v1' }, { url: 'https://r2/2.jpg' }] });
+    assert.deepEqual(bang.photo_sessions[0].photos[0], { url: 'https://r2/1.jpg', video_url: 'https://r2/1.webm', video_public_id: 'v1' });
+});
+
+test('tải 30 khung cùng lúc: khung nào cũng lưu được, dấu đổi khung vẫn được ghi', async () => {
+    datApp({ price: 70000 });
+    tuyChinh.tre = 60;
+    const kq = await Promise.all(Array.from({ length: 30 }, (_, i) => goi(frames, { body: { boxes: [{ x: 1 }] }, query: { layout: 'strip_4', name: `k${i}.png`, resource: 'config' }, headers: admin })));
+    assert.deepEqual([...new Set(kq.map((k) => k.status))], [200]);
+    assert.ok(app().frame_revision > 0);
+    assert.equal(app().price, 70000);
+});
+
+test('mất kết nối DB (PGRST002) không bị coi là chưa có bảng', async () => {
+    datApp({ price: 90000 });
+    tuyChinh.loiBang = (t) => (t === 'app_configs' || t === 'photo_sessions' ? { message: 'Could not query the database for the schema cache. Retrying.', code: 'PGRST002' } : null);
+    const cu = console.error; console.error = () => {};
+    assert.equal((await goi(config, { method: 'GET' })).status, 500);
+    assert.equal((await goi(config, { body: { price: 100000 }, headers: admin })).status, 500);
+    assert.equal((await luu({})).status, 500);
+    console.error = cu;
+});
+
+test('dọn ảnh bị cắt giữa chừng: phần đã xoá được đánh dấu, lần sau làm tiếp', async () => {
+    bang.photo_sessions = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, uuid: `L${i}`, status: 'active', created_at: luc(-60 * 72 + i), expires_at: luc(-60), photos: [{ public_id: `r2:booth/${i}.jpg` }] }));
+    Object.assign(process.env, { R2_ACCOUNT_ID: 'a', R2_ACCESS_KEY_ID: 'b', R2_SECRET_ACCESS_KEY: 'c', R2_PHOTOS_BUCKET: 'd', R2_PHOTOS_PUBLIC_URL: 'https://r2' });
+    const that = globalThis.fetch; const gioThat = Date.now; let troi = 0; let goiR2 = 0;
+    globalThis.fetch = (u, o) => {
+        if (!String(u).includes('r2.cloudflarestorage.com')) return that(u, o);
+        goiR2 += 1; troi += 1000; // mỗi lần xoá "mất" 1 giây
+        return Promise.resolve(new Response('', { status: 200 }));
+    };
+    Date.now = () => gioThat() + troi;
+    const don = () => goi(sessions, { method: 'GET', query: { action: 'cleanup' }, headers: { authorization: 'Bearer cron-test' } });
+    const xong = () => bang.photo_sessions.filter((s) => s.status === 'expired').length;
+    try {
+        const r1 = await don();
+        assert.equal(xong(), 40); // hai nhóm 20 rồi hết giờ
+        assert.equal(r1.body.moreLikely, true);
+        troi = 0;
+        await don();
+        assert.deepEqual([xong(), goiR2], [50, 50]); // không xoá lại từ đầu
+    } finally { globalThis.fetch = that; Date.now = gioThat; }
+});
+
+test('dọn ảnh R2: xoá hỏng thì lần sau xoá lại, xong mới đánh dấu hết hạn', async () => {
+    const l = (i) => ({ id: i, uuid: `L${i}`, status: 'active', created_at: luc(-60 * 72), expires_at: luc(-60), photos: [{ public_id: `r2:booth/${i}.jpg` }] });
+    bang.photo_sessions = [l(1), l(2)];
+    Object.assign(process.env, { R2_ACCOUNT_ID: 'a', R2_ACCESS_KEY_ID: 'b', R2_SECRET_ACCESS_KEY: 'c', R2_PHOTOS_BUCKET: 'd', R2_PHOTOS_PUBLIC_URL: 'https://r2' });
+    const that = globalThis.fetch; const cu = console.error; console.error = () => {};
+    let loi = true; const xoa = [];
+    globalThis.fetch = (u, o) => {
+        if (!String(u).includes('r2.cloudflarestorage.com')) return that(u, o);
+        const ok = !(loi && String(u).endsWith('/1.jpg')); if (ok) xoa.push(String(u).split('/').pop());
+        return Promise.resolve(new Response('', { status: ok ? 200 : 500 }));
+    };
+    const don = () => goi(sessions, { method: 'GET', query: { action: 'cleanup' }, headers: { authorization: 'Bearer cron-test' } });
+    try {
+        await don();
+        assert.deepEqual(bang.photo_sessions.map((s) => s.status), ['active', 'expired']);
+        loi = false;
+        await don();
+        assert.deepEqual(bang.photo_sessions.map((s) => s.status), ['expired', 'expired']);
+        assert.deepEqual(xoa, ['2.jpg', '1.jpg']);
+    } finally { globalThis.fetch = that; console.error = cu; }
+});

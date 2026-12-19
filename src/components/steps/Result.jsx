@@ -1,12 +1,13 @@
 import { giuManInThem, luuInThem, xoaLuotDangDo } from '../../utils/luotDangDo';
 import { useEffect, useRef, useState } from 'react';
 import QRCodeStyling from 'qr-code-styling';
+import axios from 'axios';
 import { QrCode, Printer, Loader2, CheckCircle2, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { useWorkflow, themViecNen } from '../../context/WorkflowContext';
 import Payment from './Payment';
-import { luaChonInThem, guiLenhInThem, ghiLuotInThem } from '../../utils/inThem';
+import { luaChonInThem, guiLenhInThem, ghiLuotInThem, hoiLenhIn, lyDoCho } from '../../utils/inThem';
 
-import { CLOUD_API_URL } from '../../config/api';
+import { API_URL, CLOUD_API_URL } from '../../config/api';
 import { guiRemote } from '../../remote/remoteBooth';
 import TichDiemKetQua from '../tichDiem/TichDiemKetQua';
 
@@ -34,9 +35,15 @@ const Result = () => {
     const [inThem, setInThem] = useState(() => {
         const saved = sessionData.inThemKhoiPhuc;
         if (saved?.buoc !== 'in') return saved || null;
+        if (saved.pending) return null; // lệnh đã nằm trong hàng đợi: theo dõi tiếp ở màn QR (dangInThem)
         return { ...saved, loi: saved.loi || 'Đã phục hồi lượt in thêm. Vui lòng kiểm tra lệnh cũ.' };
     });
-    const [daInThem, setDaInThem] = useState(null); // số tờ vừa in thêm -> báo trên màn QR
+    const [daInThem, setDaInThem] = useState(null); // số bản vừa in thêm xong -> báo trên màn QR
+    // Các lệnh in thêm backend đã NHẬN, đang in: {jobId, trang, lyDo}. Khách không phải đứng chờ: về màn QR ngay như lượt gốc.
+    const [dangInThem, setDangInThem] = useState(() => {
+        const saved = sessionData.inThemKhoiPhuc;
+        return saved?.buoc === 'in' && saved.pending ? [{ jobId: saved.pending, trang: saved, lyDo: '' }] : [];
+    });
     const coInThem = !isEventMode && sessionData.paymentStatus === 'completed' && !!sessionData.printedSessionId;
     const luaChon = luaChonInThem(configs, sessionData.layout, sessionData.source === 'upload', sessionData.giaLuot);
     const [chon, setChon] = useState(0);
@@ -45,6 +52,37 @@ const Result = () => {
         && sessionData.paymentStatus === 'completed' && !!sessionId && !sessionData.paymentCodeLoyalty;
     const [moTichDiem, setMoTichDiem] = useState(false);
     const [daTichDiem, setDaTichDiem] = useState(false);
+    // Lệnh in của LƯỢT GỐC: backend xếp hàng rồi in sau, nên tới màn này máy in mới hết giấy / đang mở nắp / lỗi thì khách chỉ
+    // thấy "Ảnh đã sẵn sàng" mà không có ảnh. null = đang in / đã in xong | {loi:false, lyDo} đang chờ máy in | {loi:true, lyDo}.
+    const [tinhTrangIn, setTinhTrangIn] = useState(null);
+    const maIn = sessionData.printedSessionId;
+    useEffect(() => {
+        if (!maIn) return undefined;
+        let huy = false;
+        let t = null;
+        const hoi = async () => {
+            let xong = false;
+            try {
+                const r = await axios.get(`${API_URL}/api/print/jobs`, { params: { session_id: maIn, limit: 10 }, timeout: 8000 });
+                // Lệnh in thêm (uuid 'it-...') cùng mã lượt: bỏ qua, kẻo in thêm xong là che mất việc ảnh gốc chưa in được.
+                const job = (Array.isArray(r.data) ? r.data : []).find((j) => !String(j?.uuid || '').startsWith('it-'));
+                if (huy || !job) return;
+                if (job.status === 'sent') { xong = true; setTinhTrangIn(null); }
+                else if (job.status === 'failed') setTinhTrangIn({ loi: true, lyDo: job.error_message || 'Máy in báo lỗi' });
+                else if (job.status === 'pending' || job.status === 'waiting') {
+                    const lyDo = lyDoCho(job);
+                    setTinhTrangIn(lyDo ? { loi: false, lyDo } : null);
+                } else setTinhTrangIn(null); // 'review': nhân viên đối soát, không báo khách
+            } catch {
+                // backend bận -> hỏi lại lần sau
+            } finally {
+                if (!huy && !xong) t = setTimeout(hoi, 5000);
+            }
+        };
+        hoi();
+        return () => { huy = true; clearTimeout(t); };
+    }, [maIn]);
+
     const inThemRef = useRef(inThem);
     inThemRef.current = inThem;
 
@@ -116,11 +154,13 @@ const Result = () => {
     const batDauIn = async (trang) => {
         if (dangInRef.current) return;
         dangInRef.current = true;
-        const current = { ...trang, buoc: 'in', loi: null };
+        const current = { ...trang, buoc: 'in', loi: null, cho: '' };
         luuInThem(sessionData, current);
         setInThem(current);
+        let jobId;
         try {
-            await guiLenhInThem({ maInGoc: sessionData.printedSessionId, soTo: trang.lua.soTo, maLan: trang.maLan, jobIdCu: trang.pending });
+            const kq = await guiLenhInThem({ maInGoc: sessionData.printedSessionId, soTo: trang.lua.soTo, maLan: trang.maLan, jobIdCu: trang.pending, chiGui: true });
+            jobId = kq.job?.id;
         } catch (e) {
             const msg = e.response?.data?.error || e.message || 'không rõ';
             const failed = { ...current, loi: msg, pending: e.pending || null };
@@ -130,10 +170,69 @@ const Result = () => {
         } finally {
             dangInRef.current = false;
         }
-        xoaLuotDangDo();
-        setDaInThem(trang.lua.soLuong);
+        luuInThem(sessionData, { ...current, pending: jobId }); // trang tải lại giữa chừng: theo dõi tiếp đúng lệnh này
+        setDaInThem(null);
+        setDangInThem((ds) => [...ds.filter((l) => l.jobId !== jobId), { jobId, trang: current, lyDo: '' }]);
         setInThem(null);
     };
+
+    // Theo dõi các lệnh in thêm: in xong thì báo, máy in vướng thì hiện lý do, lệnh hỏng thì mở màn Thử lại (cùng mã nên không in
+    // trùng, không trả tiền lại). Khách về trang chủ lúc nào cũng được, lệnh nằm trong hàng đợi của backend.
+    const dangInThemRef = useRef(dangInThem);
+    dangInThemRef.current = dangInThem;
+    const coLenhThem = dangInThem.length > 0;
+    useEffect(() => {
+        if (!coLenhThem) return undefined;
+        let huy = false;
+        let t = null;
+        const hoi = async () => {
+            for (const l of dangInThemRef.current) {
+                const job = await hoiLenhIn(l.jobId);
+                if (huy) return;
+                if (!job) continue;
+                const bo = () => setDangInThem((ds) => ds.filter((x) => x.jobId !== l.jobId));
+                if (job.status === 'sent') {
+                    bo();
+                    setDaInThem((n) => (n || 0) + l.trang.lua.soLuong);
+                    if (dangInThemRef.current.length <= 1 && !inThemRef.current) xoaLuotDangDo();
+                } else if (job.status === 'failed') {
+                    if (inThemRef.current) continue; // khách đang trả tiền lần khác: để lần hỏi sau
+                    bo();
+                    const hong = { ...l.trang, loi: job.error_message || 'Máy in báo lỗi', pending: null };
+                    luuInThem(sessionData, hong);
+                    setInThem(hong);
+                    break; // màn lỗi đã mở: các lệnh còn lại hỏi tiếp ở lượt sau
+                } else {
+                    const lyDo = job.status === 'review' ? 'Cần kiểm tra số tờ đã ra' : lyDoCho(job);
+                    if (lyDo !== l.lyDo) setDangInThem((ds) => ds.map((x) => (x.jobId === l.jobId ? { ...x, lyDo } : x)));
+                }
+            }
+            if (!huy) t = setTimeout(hoi, 4000);
+        };
+        hoi();
+        return () => { huy = true; clearTimeout(t); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [coLenhThem]);
+
+    // Lệnh in thêm hỏng khi khách đã rời máy: cứ 45 giây không ai chạm thì tự thử lại (cùng mã, backend chỉ in phần thiếu, không in
+    // trùng). Quá 15 phút thì về trang chủ cho khách sau: lệnh hỏng nằm đầu bảng nhân viên.
+    const dangLoiThem = inThem?.buoc === 'in' && !!inThem.loi;
+    const loiThemTuRef = useRef(0);
+    useEffect(() => {
+        if (!dangLoiThem) return undefined;
+        loiThemTuRef.current ||= Date.now();
+        let moc = Date.now();
+        const cham = () => { moc = Date.now(); loiThemTuRef.current = Date.now(); };
+        window.addEventListener('pointerdown', cham, { capture: true, passive: true });
+        const t = setInterval(() => {
+            if (Date.now() - moc < 45 * 1000) return;
+            moc = Date.now();
+            if (Date.now() - loiThemTuRef.current > 15 * 60 * 1000) resetSession();
+            else if (inThemRef.current?.buoc === 'in') batDauIn(inThemRef.current);
+        }, 1000);
+        return () => { clearInterval(t); window.removeEventListener('pointerdown', cham, { capture: true }); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [dangLoiThem]);
 
     const traXong = (thanhToan) => {
         const dang = inThemRef.current;
@@ -223,10 +322,10 @@ const Result = () => {
                     {inThem.loi ? (
                         <>
                             <AlertTriangle size={56} className="text-amber-500" />
-                            <h2 className="text-3xl font-bold" style={{ color: primaryTextColor }}>{inThem.pending ? 'Chưa xác nhận được lệnh in' : 'Chưa in thêm được'}</h2>
+                            <h2 className="text-3xl font-bold" style={{ color: primaryTextColor }}>Chưa in thêm được</h2>
                             <p className="text-lg" style={{ color: secondaryTextColor }}>
                                 Bạn đã thanh toán {formatVnd(inThem.thanhToan.amount)}. Máy in báo: {inThem.loi}
-                                <br />{inThem.pending ? 'Kiểm tra lại lệnh cũ hoặc nhờ nhân viên hỗ trợ.' : 'Bấm Thử lại, hoặc nhờ nhân viên hỗ trợ.'}
+                                <br />Bấm Thử lại, hoặc nhờ nhân viên hỗ trợ.
                             </p>
                             <div className="flex w-full gap-3">
                                 <button
@@ -234,7 +333,7 @@ const Result = () => {
                                     onClick={() => batDauIn(inThem)}
                                     className="flex-1 rounded-xl bg-[#D5B895] py-4 text-xl font-bold text-white shadow-lg active:scale-95"
                                 >
-                                    {inThem.pending ? 'Kiểm tra lại' : 'Thử lại'}
+                                    Thử lại
                                 </button>
                                 <button
                                     type="button"
@@ -249,7 +348,7 @@ const Result = () => {
                     ) : (
                         <>
                             <Loader2 size={56} className="animate-spin" style={{ color: primaryTextColor }} />
-                            <p className="text-2xl font-bold" style={{ color: primaryTextColor }}>Đang in thêm {inThem.lua.soLuong} bản…</p>
+                            <p className="text-2xl font-bold" style={{ color: primaryTextColor }}>Đang gửi lệnh in thêm {inThem.lua.soLuong} bản…</p>
                         </>
                     )}
                 </div>
@@ -278,7 +377,7 @@ const Result = () => {
                 </div>
 
                 <h2 className="mb-3 text-center text-5xl font-bold uppercase tracking-wide" style={{ color: primaryTextColor }}>
-                    Ảnh đã sẵn sàng
+                    {tinhTrangIn ? 'Ảnh online đã có' : 'Ảnh đã sẵn sàng'}
                 </h2>
                 <p className="mb-8 max-w-xl text-balance text-center text-xl font-semibold leading-relaxed" style={{ color: primaryTextColor }}>
                     Quét QR để mang những khoảnh khắc đáng yêu này về nhé ❤️
@@ -302,9 +401,25 @@ const Result = () => {
                     </div>
 
                     <div className="flex min-w-0 flex-1 flex-col gap-3">
+                        {tinhTrangIn && (
+                            <p role="status" className={`flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-lg font-bold ${tinhTrangIn.loi ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>
+                                <AlertTriangle size={24} className="shrink-0" />
+                                <span>{tinhTrangIn.loi ? 'Ảnh chưa in được' : 'Ảnh đang chờ máy in'}: {tinhTrangIn.lyDo}. Vui lòng gọi nhân viên.</span>
+                            </p>
+                        )}
+                        {dangInThem.map((l) => (l.lyDo ? (
+                            <p key={l.jobId} role="status" className="flex items-center justify-center gap-2 rounded-xl bg-amber-50 px-4 py-3 text-lg font-bold text-amber-800">
+                                <AlertTriangle size={24} className="shrink-0" />
+                                <span>In thêm {l.trang.lua.soLuong} bản đang chờ máy in: {l.lyDo}. Vui lòng gọi nhân viên.</span>
+                            </p>
+                        ) : (
+                            <p key={l.jobId} role="status" className="flex items-center justify-center gap-2 text-lg font-bold" style={{ color: primaryTextColor }}>
+                                <Loader2 size={22} className="animate-spin" /> Đang in thêm {l.trang.lua.soLuong} bản
+                            </p>
+                        )))}
                         {daInThem && (
                             <p className="flex items-center justify-center gap-2 text-lg font-bold text-green-700">
-                                <CheckCircle2 size={22} /> Đã gửi lệnh in thêm {daInThem} bản
+                                <CheckCircle2 size={22} /> Đã in thêm {daInThem} bản
                             </p>
                         )}
                         {coTichDiem && (
@@ -318,7 +433,7 @@ const Result = () => {
                                 {daTichDiem ? 'Xem thẻ tích điểm' : 'Tích điểm'}
                             </button>
                         )}
-                        {coInThem && (
+                        {coInThem && !tinhTrangIn?.loi && (
                             <button
                                 type="button"
                                 onClick={() => { setChon(0); setInThem({ buoc: 'chon' }); }}

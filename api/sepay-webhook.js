@@ -78,6 +78,74 @@ function extractAmount(payload) {
     );
 }
 
+// Cùng một giao dịch ngân hàng (SePay gửi lại khi chưa nhận được phản hồi).
+const trungGiaoDich = (a, b) => (a?.id != null && b?.id != null
+    ? String(a.id) === String(b.id)
+    : !!a?.referenceCode && a.referenceCode === b?.referenceCode);
+
+// Cộng một khoản chuyển vào đơn. MỌI khoản đều được giữ ở raw_payload.transfers:
+//  - hai bạn chia đôi đơn 60k, mỗi người 30k -> đủ tổng thì đơn thành 'paid'. Trước 2026-12-18 so từng khoản với giá đơn nên
+//    cả hai bị coi là chuyển thiếu, lượt không bao giờ chạy dù ngân hàng đã nhận đủ;
+//  - đơn đã trả mà có người chuyển tiếp -> cộng vào số thực nhận, trang Doanh thu hiện tiền thừa để hoàn (trước bỏ qua).
+// raw_payload.transfer.transferAmount = TỔNG đã nhận (booth, Doanh thu, api/codes đọc chỗ này), các trường khác là của khoản
+// làm đơn đủ tiền. Ghi có điều kiện theo `lan`: hai webhook tới cùng lúc không đè mất khoản của nhau.
+async function ghiGiaoDich(supabase, code, transfer, payload) {
+    for (let lanThu = 0; lanThu < 8; lanThu += 1) {
+        const { data: payment, error: findError } = await supabase
+            .from('payments')
+            .select('*')
+            .eq('code', code)
+            .maybeSingle();
+
+        // Lỗi DB (mạng, Supabase quá tải) -> 500 để SePay coi là chưa giao được và gửi lại. Trước
+        // 2026-10-06 mọi lỗi đều trả 200 "Payment not found" -> SePay thôi gửi, khách đã chuyển khoản mà
+        // booth không bao giờ mở.
+        if (findError) throw findError;
+        if (!payment) return 'Payment not found';
+
+        const raw = payment.raw_payload && typeof payment.raw_payload === 'object' ? payment.raw_payload : {};
+        const { underpaid, ...conLai } = raw; // `underpaid` + `transfer`: cách ghi trước 2026-12-18
+        const daCo = Array.isArray(raw.transfers) ? raw.transfers
+            : [...(Array.isArray(underpaid) ? underpaid : []), raw.transfer].filter(Boolean);
+        const daTra = payment.status === 'paid';
+        if (daCo.some((t) => trungGiaoDich(t, transfer))) return daTra ? 'Already paid' : 'Transfer already recorded';
+        // Không có mã giao dịch nào để phân biệt với lần gửi lại -> đơn đã trả thì không cộng thêm.
+        if (daTra && transfer.id == null && !transfer.referenceCode) return 'Already paid';
+
+        const transfers = [...daCo, transfer].slice(-20);
+        const tong = transfers.reduce((n, t) => n + (Number(t?.transferAmount) || 0), 0);
+        const du = daTra || tong >= Number(payment.amount || 0);
+        const thayDoi = {
+            raw_payload: {
+                ...conLai,
+                transfers,
+                lan: (Number(raw.lan) || 0) + 1,
+                ...(du ? { transfer: { ...(daTra && raw.transfer ? raw.transfer : transfer), transferAmount: tong } } : {}),
+            },
+        };
+        if (du && !daTra) {
+            thayDoi.status = 'paid';
+            thayDoi.paid_at = new Date().toISOString();
+            thayDoi.transaction_reference = payload?.referenceCode
+                || payload?.transactionId
+                || payload?.id
+                || payload?.gatewayTransactionId
+                || null;
+        }
+
+        let ghi = supabase.from('payments').update(thayDoi).eq('id', payment.id).eq('status', payment.status);
+        ghi = raw.lan == null ? ghi.is('raw_payload->>lan', null) : ghi.eq('raw_payload->>lan', String(raw.lan));
+        const { data: daGhi, error: updateError } = await ghi.select('id').maybeSingle();
+        if (updateError) throw updateError;
+        if (daGhi) {
+            if (daTra) return 'Extra transfer recorded';
+            return du ? 'Payment marked paid' : 'Transfer amount is lower than payment amount';
+        }
+        await new Promise((ok) => { setTimeout(ok, 20 + Math.floor(Math.random() * 60 * (lanThu + 1))); });
+    }
+    throw new Error('Payment is being updated'); // 500 -> SePay gửi lại
+}
+
 export default async function handler(req, res) {
     if (req.method !== 'POST') return methodNotAllowed(res);
 
@@ -116,67 +184,9 @@ export default async function handler(req, res) {
             return json(res, 200, { success: true, message: 'Missing transfer amount', code });
         }
 
-        const supabase = getSupabaseAdmin();
-
-        const { data: payment, error: findError } = await supabase
-            .from('payments')
-            .select('*')
-            .eq('code', code)
-            .maybeSingle();
-
-        // Lỗi DB (mạng, Supabase quá tải) -> 500 để SePay coi là chưa giao được và gửi lại. Trước
-        // 2026-10-06 mọi lỗi đều trả 200 "Payment not found" -> SePay thôi gửi, khách đã chuyển khoản mà
-        // booth không bao giờ mở.
-        if (findError) throw findError;
-        if (!payment) {
-            return json(res, 200, { success: true, message: 'Payment not found', code });
-        }
-
-        if (payment.status === 'paid') {
-            return json(res, 200, { success: true, message: 'Already paid', code });
-        }
-
-        const rawPayload = payment.raw_payload && typeof payment.raw_payload === 'object' ? payment.raw_payload : {};
         const transfer = pickTransfer(payload, transferAmount);
-
-        if (transferAmount < Number(payment.amount || 0)) {
-            // Chuyển THIẾU: đơn vẫn chờ, nhưng ghi lại để đối soát (log Vercel Hobby chỉ giữ 1 giờ).
-            const underpaid = Array.isArray(rawPayload.underpaid) ? rawPayload.underpaid : [];
-            if (!transfer.id || !underpaid.some((t) => t?.id === transfer.id)) {
-                const { error: noteError } = await supabase
-                    .from('payments')
-                    .update({ raw_payload: { ...rawPayload, underpaid: [...underpaid, transfer].slice(-5) } })
-                    .eq('id', payment.id)
-                    .neq('status', 'paid');
-                if (noteError) throw noteError;
-            }
-            return json(res, 200, {
-                success: true,
-                message: 'Transfer amount is lower than payment amount',
-                code,
-            });
-        }
-
-        const transactionReference = payload?.referenceCode
-            || payload?.transactionId
-            || payload?.id
-            || payload?.gatewayTransactionId
-            || null;
-
-        const { error: updateError } = await supabase
-            .from('payments')
-            .update({
-                status: 'paid',
-                paid_at: new Date().toISOString(),
-                transaction_reference: transactionReference,
-                raw_payload: { ...rawPayload, transfer },
-            })
-            .eq('id', payment.id)
-            .neq('status', 'paid');
-
-        if (updateError) throw updateError;
-
-        return json(res, 200, { success: true, message: 'Payment marked paid', code });
+        const kq = await ghiGiaoDich(getSupabaseAdmin(), code, transfer, payload);
+        return json(res, 200, { success: true, message: kq, code });
     } catch (error) {
         console.error('Sepay webhook failed:', error);
         return json(res, 500, { success: false, message: error.message || 'Webhook failed' });

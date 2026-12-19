@@ -28,12 +28,32 @@ async function uploadThumbFromSource(layout, name, source) {
         await axios.post(
             frameApiPath(`/api/frames?resource=thumb&layout=${encodeURIComponent(layout)}&name=${encodeURIComponent(name)}`),
             form,
-            { headers: { 'Content-Type': 'multipart/form-data' } },
+            { headers: { 'Content-Type': 'multipart/form-data', ...authHeader() } },
         );
         return true;
     } catch (err) {
         console.warn('[thumb] không tạo được thumbnail cho', name, err?.message || err);
         return false;
+    }
+}
+
+// Khung vừa tải lên: dò ô trong suốt và lưu luôn. Chưa có ô thì booth chưa hiện khung đó. Dò không đúng số ô -> không lưu, để
+// admin tự đặt. Trả true nếu khung đã có ô.
+async function tuDoO(layout, name, file) {
+    const def = LAYOUTS.find((l) => l.id === layout);
+    const url = URL.createObjectURL(file);
+    try {
+        const boxes = await detectFrameSlots(url, def?.idPhoto ? null : def?.photoCount);
+        if (!boxes.length || (!def?.idPhoto && boxes.length !== def?.photoCount)) return !!def?.idPhoto;
+        await axios.post(frameApiPath('/api/frames'), { borderRadius: 0, boxes }, {
+            params: { layout, name, resource: 'config' }, headers: authHeader(),
+        });
+        return true;
+    } catch (err) {
+        console.warn('[khung] không tự dò được ô cho', name, err?.message || err);
+        return !!def?.idPhoto;
+    } finally {
+        URL.revokeObjectURL(url);
     }
 }
 
@@ -199,7 +219,8 @@ const FrameManager = () => {
         if (showLoading) setFramesLoading(true);
         try {
             const res = await axios.get(frameApiPath('/api/frames'), {
-                params: { layout: selectedLayout }
+                // tat_ca: cả khung chưa có ô ảnh (booth không nhận các khung đó).
+                params: { layout: selectedLayout, tat_ca: 1 }
             });
             const list = Array.isArray(res.data) ? res.data : [];
             setFrames(list);
@@ -264,6 +285,14 @@ const FrameManager = () => {
 
         setUploading(true);
         const duplicates = [];
+        const chuaCoO = [];
+        const hong = [];
+        const lyDo = (error) => {
+            const status = error.response?.status;
+            if (status === 413) return "Frame quá lớn — vượt giới hạn 4.5MB của máy chủ. Hãy giảm dung lượng ảnh.";
+            if (status === 401 || status === 403) return "Phiên đăng nhập hết hạn hoặc không đủ quyền. Hãy đăng nhập lại.";
+            return error.response?.data?.error || error.message || "không rõ lý do";
+        };
         try {
             const uploadPromises = okFiles.map(async file => {
                 const formData = new FormData();
@@ -272,7 +301,7 @@ const FrameManager = () => {
 
                 try {
                     const res = await axios.post(frameApiPath('/api/frames'), formData, {
-                        headers: { 'Content-Type': 'multipart/form-data' }
+                        headers: { 'Content-Type': 'multipart/form-data', ...authHeader() }
                     });
                     // Tạo thumbnail ngay từ chính file vừa chọn (không phải tải lại ảnh gốc).
                     // Chỉ làm khi API đã hỗ trợ thumbnail (tránh tạo frame rác trên API cũ).
@@ -280,18 +309,38 @@ const FrameManager = () => {
                         const savedName = res?.data?.name || file.name;
                         await uploadThumbFromSource(selectedLayout, savedName, file);
                     }
+                    if (!(await tuDoO(selectedLayout, res?.data?.name || file.name, file))) chuaCoO.push(file.name);
                 } catch (err) {
-                    if (err.response?.status === 409) {
-                        duplicates.push(file.name);
-                    } else {
-                        throw err;
-                    }
+                    // Một file hỏng không được làm bỏ dở các file khác, và lưới phải luôn tải lại để thấy đúng cái đã lên.
+                    if (err.response?.status !== 409) { hong.push({ ten: file.name, err }); return; }
+                    duplicates.push(file.name);
+                    // Lần tải trước đứt giữa chừng: khung đã có file nhưng chưa có ô, khách chưa thấy -> dò nốt.
+                    const daCo = frames.find((f) => f.name === file.name);
+                    if (daCo?.has_config === false && !(await tuDoO(selectedLayout, file.name, file))) chuaCoO.push(file.name);
                 }
             });
 
             await Promise.all(uploadPromises);
             fetchFrames({ showLoading: false });
 
+            if (hong.length > 0) {
+                console.error("Error uploading frames:", hong);
+                setNotification({
+                    show: true,
+                    message: `${hong.length}/${okFiles.length} khung chưa tải lên được (${hong.map((h) => h.ten).join(', ')}): ${lyDo(hong[0].err)}`,
+                    type: 'error'
+                });
+                setTimeout(() => setNotification({ show: false, message: '', type: 'success' }), 8000);
+                return;
+            }
+            if (chuaCoO.length > 0) {
+                setNotification({
+                    show: true,
+                    message: `Đã tải lên, nhưng chưa dò đủ ô ảnh: ${chuaCoO.join(', ')}. Mở Cấu hình lưới để đặt ô, khách mới thấy khung.`,
+                    type: 'error'
+                });
+                setTimeout(() => setNotification({ show: false, message: '', type: 'success' }), 8000);
+            }
             if (duplicates.length > 0) {
                 setNotification({
                     show: true,
@@ -302,12 +351,7 @@ const FrameManager = () => {
             }
         } catch (error) {
             console.error("Error uploading frames:", error);
-            const status = error.response?.status;
-            let reason;
-            if (status === 413) reason = "Frame quá lớn — vượt giới hạn 4.5MB của máy chủ. Hãy giảm dung lượng ảnh.";
-            else if (status === 401 || status === 403) reason = "Phiên đăng nhập hết hạn hoặc không đủ quyền. Hãy đăng nhập lại.";
-            else reason = error.response?.data?.error || error.message || "không rõ lý do";
-            setNotification({ show: true, message: `Tải frame thất bại: ${reason}`, type: 'error' });
+            setNotification({ show: true, message: `Tải frame thất bại: ${lyDo(error)}`, type: 'error' });
             setTimeout(() => setNotification({ show: false, message: '', type: 'success' }), 7000);
         } finally {
             setUploading(false);
@@ -331,7 +375,7 @@ const FrameManager = () => {
 
         try {
             await axios.delete(frameApiPath('/api/frames'), {
-                params: { layout: frame.layout, name: frame.name }
+                params: { layout: frame.layout, name: frame.name }, headers: authHeader()
             });
             fetchFrames({ showLoading: false });
             // Remove from selection if exists
@@ -404,7 +448,7 @@ const FrameManager = () => {
                             boxes: boxes
                         };
                         await axios.post(frameApiPath('/api/frames'), config, {
-                            params: { layout: frame.layout, name: frame.name, resource: 'config' }
+                            params: { layout: frame.layout, name: frame.name, resource: 'config' }, headers: authHeader()
                         });
                         successCount++;
                     } else {
@@ -418,6 +462,7 @@ const FrameManager = () => {
             });
 
             await Promise.all(promises);
+            fetchFrames({ showLoading: false });
             setNotification({
                 show: true,
                 message: `Đã xử lý thành công ${successCount} khung hình. ${failCount > 0 ? `${failCount} thất bại.` : ''}`,
@@ -445,7 +490,7 @@ const FrameManager = () => {
             const promises = framesToDelete.map(async (frame) => {
                 try {
                     await axios.delete(frameApiPath('/api/frames'), {
-                        params: { layout: frame.layout, name: frame.name }
+                        params: { layout: frame.layout, name: frame.name }, headers: authHeader()
                     });
                     successCount++;
                 } catch (err) {
@@ -767,7 +812,7 @@ const FrameManager = () => {
                                                     setNotification({ show: true, message: `Đang tải lên biểu tượng cho ${frame.name}...`, type: 'info' });
                                                     await axios.post(frameApiPath('/api/frames'), formData, {
                                                         params: { layout: frame.layout, name: frame.name, resource: 'icon' },
-                                                        headers: { 'Content-Type': 'multipart/form-data' }
+                                                        headers: { 'Content-Type': 'multipart/form-data', ...authHeader() }
                                                     });
                                                     setNotification({ show: true, message: "Tải lên biểu tượng thành công!", type: 'success' });
                                                     fetchFrames({ showLoading: false }); // Refresh to see new icon
@@ -819,6 +864,9 @@ const FrameManager = () => {
                                                 decoding="async"
                                                 className="relative z-10 w-full h-full object-contain p-1"
                                             />
+                                            {frame.has_config === false && !isIdTab && (
+                                                <span className="absolute inset-x-0 bottom-0 z-20 bg-amber-500 py-1 text-center text-[11px] font-bold text-white">Chưa có ô · khách chưa thấy</span>
+                                            )}
 
                                         </div>
 

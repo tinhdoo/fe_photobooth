@@ -114,7 +114,7 @@ function KhungNho({ khung }) {
 }
 
 const IdPhotoStudio = () => {
-    const { sessionData, updateSessionData, nextStep, prevStep, timedOut, resetSession, configs } = useWorkflow();
+    const { sessionData, updateSessionData, nextStep, goToStep, timedOut, resetSession, configs } = useWorkflow();
 
     const anhDaChup = useMemo(() => {
         const ds = sessionData.capturedPhotos?.length ? sessionData.capturedPhotos : sessionData.photos;
@@ -123,8 +123,27 @@ const IdPhotoStudio = () => {
         // pipeline lẫn ô ảnh nhỏ chọn tấm bên dưới đều dùng được — gán thẳng object vào img.src
         // thì trình duyệt đổi thành chuỗi "[object Object]" rồi báo onerror. Cùng cách với
         // getPhotoUrl() trong Review.jsx.
-        return (ds || []).map((p) => (typeof p === 'string' ? p : p?.url)).filter(Boolean);
-    }, [sessionData.capturedPhotos, sessionData.photos]);
+        const lay = (m) => (m || []).map((p) => (typeof p === 'string' ? p : p?.url)).filter(Boolean);
+        const moi = lay(ds);
+        // Hết giờ giữa lúc chụp lại: chưa đủ tấm mới thì kèm bộ cũ đã cất (chupLai), khách luôn có ảnh để in.
+        const boCu = sessionData.retakeBackup;
+        if (!boCu || moi.length >= (sessionData.layout?.captureCount || 4)) return moi;
+        const cu = lay(boCu.captured?.length ? boCu.captured : boCu.photos);
+        return [...moi, ...cu.filter((u) => !moi.includes(u))];
+    }, [sessionData.capturedPhotos, sessionData.photos, sessionData.retakeBackup, sessionData.layout]);
+
+    // Chụp lại = bắt đầu bộ mới RỖNG, cất bộ cũ (như "Chụp lại tất cả" ở màn Chọn ảnh). Trước 0.0.46 chỉ lùi bước: màn Chụp thấy đã
+    // đủ ảnh nên không bao giờ đếm ngược, booth đứng im với khách đã trả tiền tới khi hết giờ rồi tự in tấm đầu.
+    const chupLai = () => {
+        updateSessionData('retakeBackup', {
+            photos: [...(sessionData.photos || [])],
+            captured: [...(sessionData.capturedPhotos || [])],
+        });
+        updateSessionData('photos', []);
+        updateSessionData('capturedPhotos', []);
+        updateSessionData('retakeIndex', null);
+        goToStep(3.5); // máy ảnh đã nghỉ từ lúc vào màn này: qua Chuẩn bị cho lên hình rồi mới chụp
+    };
 
     const [chonAnh, setChonAnh] = useState(0);
     const [chonNen, setChonNen] = useState('blue');
@@ -143,8 +162,11 @@ const IdPhotoStudio = () => {
     const [engineReady, setEngineReady] = useState(false);
     const [xemGoc, setXemGoc] = useState(false);
     const [matCua, setMatCua] = useState({});               // src -> khung bao mặt (chuẩn hoá) cho xoá mụn
+    const [loiIn, setLoiIn] = useState(0);                  // > 0: lần in / lưu gần nhất lỗi (để tự thử lại khi hết giờ)
     const [coAnhIn, setCoAnhIn] = useState(false);          // ketQuaRef đã có ảnh (để tự in khi hết giờ)
     const daIn = !!sessionData.printedSessionId;
+    const daInRef = useRef(daIn);
+    daInRef.current = daIn;
 
     const src = anhDaChup[chonAnh];
     const edit = (src && edits[src]) || EMPTY_EDIT;
@@ -152,6 +174,10 @@ const IdPhotoStudio = () => {
 
     const anhLonRef = useRef(null);   // canvas ảnh lớn (một ô)
     const toRef = useRef(null);       // canvas tờ in xem trước
+    const tamTotRef = useRef(null);   // tấm gần nhất đã xử lý được
+    const hongRef = useRef(new Set()); // các tấm xử lý hỏng
+    const anhDaChupRef = useRef(anhDaChup);
+    anhDaChupRef.current = anhDaChup;
     const ketQuaRef = useRef(null);   // canvas MỘT ô đã xử lý xong (đã chỉnh mặt), dùng để dựng tờ in
     const dangInRef = useRef(false);  // chặn bấm In hai lần trước khi state kịp cập nhật
     const tuInRef = useRef(false);    // đã tự in vì hết giờ (chỉ một lần)
@@ -320,7 +346,13 @@ const IdPhotoStudio = () => {
                     ghiLoi('tach_nen_loi', e.message);
                     if (latestRef.current.src === cur.src) {
                         ketQuaRef.current = null;
-                        setCanhBao('Xử lý ảnh lỗi: ' + e.message);
+                        // Về tấm làm được gần nhất, chưa có thì thử tấm kế chưa hỏng: khách đã trả tiền, một tấm lỗi không được làm mất
+                        // cả lượt (hết giờ mà không có ảnh để in thì máy về trang chủ).
+                        hongRef.current.add(cur.src);
+                        const ds = anhDaChupRef.current;
+                        const tot = tamTotRef.current && !hongRef.current.has(tamTotRef.current) ? tamTotRef.current : ds.find((u) => !hongRef.current.has(u));
+                        if (tot) setChonAnh(ds.indexOf(tot));
+                        setCanhBao(tot ? 'Tấm vừa chọn xử lý không được, đã chuyển sang tấm khác.' : 'Xử lý ảnh lỗi: ' + e.message);
                     }
                     continue;
                 } finally {
@@ -351,7 +383,7 @@ const IdPhotoStudio = () => {
                 if (moiNhat.src !== cur.src || moiNhat.nen !== cur.nen || moiNhat.edit !== cur.edit
                     || moiNhat.goc !== cur.goc || moiNhat.khung !== cur.khung) { dirtyRef.current = true; continue; }
 
-                if (!cur.goc) { ketQuaRef.current = ra; setCoAnhIn(true); } // "xem ảnh chưa chỉnh" chỉ để nhìn, không đổi thứ sẽ in
+                if (!cur.goc) { ketQuaRef.current = ra; tamTotRef.current = cur.src; setCoAnhIn(true); } // "xem ảnh chưa chỉnh" chỉ để nhìn, không đổi thứ sẽ in
                 veVao(anhLonRef.current, ra);
                 veVao(toRef.current, dungToAnhThe(ra, oCua(cur.khung), kAnh, 800, 1200));
                 if (cur.khung?.url && !kAnh) setCanhBao('Không tải được khung này — tờ in sẽ không có khung.');
@@ -365,6 +397,13 @@ const IdPhotoStudio = () => {
             busyRef.current = false;
         }
     }, [chuanBiAnh, ghepNen, doMat, anhKhung]);
+
+    // Đổi tấm / đổi màu nền: ảnh đang giữ là của lựa chọn CŨ, bỏ ngay (nút In khoá tới khi có ảnh mới). Không bỏ thì bấm In, hoặc
+    // hết giờ tự in, đúng lúc đang tách nền tấm mới là in ra tấm cũ. Phải đứng TRƯỚC effect gọi pump bên dưới.
+    useEffect(() => {
+        ketQuaRef.current = null;
+        setCoAnhIn(false);
+    }, [src, chonNen]);
 
     useEffect(() => {
         latestRef.current = { src, nen: chonNen, edit, goc: xemGoc, khung };
@@ -412,13 +451,22 @@ const IdPhotoStudio = () => {
 
     const inAnh = async () => {
         if (dangInRef.current) return;
-        const cell = ketQuaRef.current;
-        if (!cell) { setCanhBao('Chưa có ảnh để in.'); return; }
+        if (!ketQuaRef.current) {
+            setCanhBao('Chưa có ảnh để in.');
+            if (timedOut) setLoiIn((n) => n + 1); // nhịp tự thử lại rơi đúng lúc đang tách nền tấm mới: hẹn lần sau
+            return;
+        }
         dangInRef.current = true;
         setDangIn(true);
+        setLoiIn(0);
         try {
+            // Vừa kéo thanh chỉnh / đổi khung đã bấm In: chờ vẽ nốt (thường dưới 1 s) để in đúng cái khách đang thấy.
+            for (let i = 0; i < 50 && (busyRef.current || dirtyRef.current); i += 1) await new Promise((r) => setTimeout(r, 100));
+            const cell = ketQuaRef.current;
+            if (!cell) throw new Error('Chưa có ảnh để in.');
             const k = latestRef.current.khung;
-            const kAnh = k?.url ? await coHan(anhKhung(k), HAN_TAI_KHUNG_MS, 'Tải khung') : null;
+            // Khung không tải được thì in không khung, đúng câu đã báo khách lúc xem trước. Ném lỗi ở đây là hết giờ không bao giờ in.
+            const kAnh = k?.url ? await coHan(anhKhung(k), HAN_TAI_KHUNG_MS, 'Tải khung').catch(() => null) : null;
             const to = dungToAnhThe(cell, oCua(k), kAnh);
             // Mã lần in giữ trong sessionData: bấm In lại sau lỗi / quá giờ vẫn dùng mã cũ -> backend thấy mã đã có
             // lệnh chưa lỗi thì trả lại lệnh đó, không in tấm thứ hai (0.0.24). Cũng là mã album trong QR.
@@ -440,7 +488,8 @@ const IdPhotoStudio = () => {
             console.error('[IdPhotoStudio] in lỗi', e);
             const msg = e.response?.data?.error || e.message || 'không rõ';
             ghiLoi('in_loi', msg);
-            setCanhBao('Gửi lệnh in lỗi: ' + msg + (timedOut ? ' — máy sẽ tự về trang chủ sau ít phút.' : ''));
+            setCanhBao('Gửi lệnh in lỗi: ' + msg + (timedOut ? ' — máy sẽ tự thử lại.' : ''));
+            setLoiIn((n) => n + 1);
         } finally {
             dangInRef.current = false;
             setDangIn(false);
@@ -483,6 +532,7 @@ const IdPhotoStudio = () => {
             ghiLoi('luu_loi', e.message);
             setCanhBao('Ảnh đã in xong nhưng chưa lưu được lên mạng nên chưa có mã QR (' + (e.message || 'lỗi mạng')
                 + '). Bấm "Lưu lại" để thử lại — không in thêm tấm nào — hoặc "Kết thúc" để về trang chủ.');
+            setLoiIn((n) => n + 1);
             return;
         }
         updateSessionData('sessionId', maLanIn);
@@ -499,6 +549,27 @@ const IdPhotoStudio = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [timedOut, dangXuLy, coAnhIn]);
 
+    // Hết giờ, tự in / tự lưu mà lỗi và không ai bấm: cứ 45 giây tự thử lại (cùng cách Edit.jsx). Cùng mã lượt nên không in trùng.
+    const inAnhRef = useRef(inAnh);
+    inAnhRef.current = inAnh;
+    const chamRef = useRef(0); // lần chạm màn hình gần nhất
+    useEffect(() => {
+        const cham = () => { chamRef.current = Date.now(); };
+        window.addEventListener('pointerdown', cham, { capture: true, passive: true });
+        return () => window.removeEventListener('pointerdown', cham, { capture: true });
+    }, []);
+    useEffect(() => {
+        if (!timedOut || !loiIn || dangIn) return undefined;
+        const tu = Date.now();
+        // Tính từ lần chạm cuối: khách còn đang chọn nền / khung thì đừng in đè.
+        const t = setInterval(() => {
+            if (Date.now() - Math.max(tu, chamRef.current) < 45 * 1000) return;
+            clearInterval(t);
+            inAnhRef.current();
+        }, 1000);
+        return () => clearInterval(t);
+    }, [timedOut, loiIn, dangIn]);
+
     // Chốt an toàn: hết giờ mà vẫn còn ở màn này (xử lý treo, in lỗi, không ai bấm) -> về trang chủ.
     // In xong thì đã sang Kết quả, màn này unmount -> hẹn giờ huỷ. Deps chỉ cờ hết giờ: resetSession đổi tham
     // chiếu mỗi giây (xem Result.jsx).
@@ -508,8 +579,15 @@ const IdPhotoStudio = () => {
     useEffect(() => {
         if (!timedOut) return undefined;
         let t = null;
+        let banTu = 0;
         const thu = () => {
-            if (dangInRef.current) { t = setTimeout(thu, 10000); return; }
+            // Có ảnh mà CHƯA in được (máy in tắt, hết giấy...): khách đã trả tiền, ở lại thử in tiếp chứ không bỏ lượt. Chỉ về khi
+            // không có gì để in (tách nền hỏng), hoặc đã in xong mà lưu mạng mãi không được.
+            const conAnh = ketQuaRef.current && !daInRef.current;
+            // Vừa có người chạm, hoặc đang tách nền tấm vừa chọn (5-20 s): đang có người dùng, đừng về. Tách nền treo quá 90 s thì thôi chờ.
+            if (busyRef.current) banTu ||= Date.now(); else banTu = 0;
+            const dangDung = Date.now() - chamRef.current < 60 * 1000 || (banTu && Date.now() - banTu < 90 * 1000);
+            if (dangInRef.current || conAnh || dangDung) { t = setTimeout(thu, 10000); return; }
             resetSession();
         };
         t = setTimeout(thu, HET_GIO_VE_NHA_MS);
@@ -542,7 +620,7 @@ const IdPhotoStudio = () => {
                 {/* Hết giờ hoặc đã in thì không cho chụp lại (hết giờ: màn Chụp đẩy thẳng về đây; đã in: tránh in lần 2). */}
                 {!timedOut && !khoa ? (
                     <button
-                        onClick={prevStep}
+                        onClick={chupLai}
                         className="flex w-36 items-center gap-2 rounded-2xl border border-[#E7D3B7] bg-white px-4 py-2 text-sm font-bold active:scale-95"
                     >
                         <ArrowLeft size={18} /> Chụp lại
@@ -793,7 +871,7 @@ const IdPhotoStudio = () => {
                             )}
                             <button
                                 onClick={inAnh}
-                                disabled={dangXuLy || dangIn}
+                                disabled={dangXuLy || dangIn || !coAnhIn}
                                 className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#e63946] py-4 text-xl font-black text-white shadow-lg shadow-[#e63946]/20 active:scale-95 disabled:opacity-60"
                             >
                                 {dangIn ? <Loader2 className="animate-spin" size={24} /> : <Printer size={24} />}

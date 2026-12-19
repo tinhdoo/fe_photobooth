@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Upload, Trash2, Pencil, Loader2, Check, X, Image as ImageIcon, Wand2 } from 'lucide-react';
+import { authHeader } from '../../utils/auth';
 import { docAnh, daTrongSuot, tachNen, sangBlob } from '../../utils/tachNenSticker';
 
 const IconManager = ({ apiBase }) => {
@@ -76,7 +77,7 @@ const IconManager = ({ apiBase }) => {
                     const goc = it.file.name.replace(/\.[a-z0-9]+$/i, '') || 'sticker';
                     form.append('file', await sangBlob(it.kq), `${goc}.png`);
                 }
-                await axios.post(api('/api/frames?kind=sticker'), form, { headers: { 'Content-Type': 'multipart/form-data' } });
+                await axios.post(api('/api/frames?kind=sticker'), form, { headers: { 'Content-Type': 'multipart/form-data', ...authHeader() } });
             }
             notify(`Đã tải lên ${cho.length} icon`);
             setCho([]);
@@ -100,7 +101,7 @@ const IconManager = ({ apiBase }) => {
     const handleDelete = async (name) => {
         if (!window.confirm(`Xoá icon "${name}"?`)) return;
         try {
-            await axios.delete(api('/api/frames?kind=sticker'), { params: { name } });
+            await axios.delete(api('/api/frames?kind=sticker'), { params: { name }, headers: authHeader() });
             notify('Đã xoá icon');
             setIcons((prev) => prev.filter((i) => i.name !== name));
         } catch (err) {
@@ -119,7 +120,7 @@ const IconManager = ({ apiBase }) => {
         const newName = editValue.trim();
         if (!newName || newName === name) { setEditing(null); return; }
         try {
-            await axios.post(api('/api/frames?kind=sticker'), { action: 'rename', name, newName });
+            await axios.post(api('/api/frames?kind=sticker'), { action: 'rename', name, newName }, { headers: authHeader() });
             notify('Đã đổi tên');
             setEditing(null);
             await fetchIcons();

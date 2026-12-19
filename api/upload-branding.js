@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { formidable } from 'formidable';
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
+import { suaCauHinhApp } from '../lib/cauHinh.js';
 
 export const config = {
     api: {
@@ -73,23 +74,13 @@ async function readConfig(supabase, bucket) {
     }
 }
 
-async function writeConfig(supabase, bucket, config) {
-    const { error: dbError } = await supabase
-        .from('app_configs')
-        .upsert({
-            key: 'app',
-            config,
-            updated_at: new Date().toISOString(),
-        }, { onConflict: 'key' });
-
-    if (dbError && !/Could not find the table|schema cache|does not exist/i.test(dbError.message || '')) {
-        throw dbError;
-    }
-
-    const payload = Buffer.from(JSON.stringify(config, null, 2), 'utf8');
+async function ghiHinhNen(supabase, bucket, key, url, revision) {
+    const tron = (hienTai) => ({ ...hienTai, [key]: url, branding_revision: revision, updated_at: new Date().toISOString() });
+    const config = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket))
+        || tron(await readConfig(supabase, bucket)); // chưa có bảng app_configs: chỉ còn bản trong storage
     const { error } = await supabase.storage
         .from(bucket)
-        .upload('config/app.json', payload, {
+        .upload('config/app.json', Buffer.from(JSON.stringify(config, null, 2), 'utf8'), {
             contentType: 'application/json',
             upsert: true,
         });
@@ -165,14 +156,7 @@ export default async function handler(req, res) {
 
                 const revision = Date.now();
                 const url = withVersion(publicData.publicUrl, revision);
-                const current = await readConfig(supabase, bucket);
-                const next = {
-                    ...current,
-                    [jsonKey]: url,
-                    branding_revision: revision,
-                    updated_at: new Date().toISOString(),
-                };
-                await writeConfig(supabase, bucket, next);
+                await ghiHinhNen(supabase, bucket, jsonKey, url, revision);
 
                 return json(res, 200, {
                     success: true,
@@ -214,14 +198,7 @@ export default async function handler(req, res) {
 
         const revision = Date.now();
         const url = withVersion(publicData.publicUrl, revision);
-        const current = await readConfig(supabase, bucket);
-        const next = {
-            ...current,
-            [key]: url,
-            branding_revision: revision,
-            updated_at: new Date().toISOString(),
-        };
-        await writeConfig(supabase, bucket, next);
+        await ghiHinhNen(supabase, bucket, key, url, revision);
 
         return json(res, 201, {
             success: true,

@@ -41,6 +41,11 @@ export function xoaLuotDangDo() {
     try { localStorage.removeItem(KHOA); } catch { /* bỏ qua */ }
 }
 
+/** Mã lượt đang dở (khách đang chụp sau khi trang tải lại) hoặc null. */
+export function maLuotDangDo() {
+    try { return JSON.parse(localStorage.getItem(KHOA) || 'null')?.ma || null; } catch { return null; }
+}
+
 /** Đọc lượt dở còn hạn để khôi phục (tăng đếm số lần khôi phục). Hết hạn / khôi phục quá nhiều lần -> xoá, trả null. */
 export function layLuotDeKhoiPhuc() {
     try {

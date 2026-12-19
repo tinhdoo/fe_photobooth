@@ -41,7 +41,8 @@ const voucherApplied = (tx) => {
 };
 // Doanh thu THẬT = tiền thu được (tiền mặt + QR) = tổng giá trị trừ phần voucher che.
 // Mã một phần (code+cash / code+qr): phần tiền mặt/QR VẪN tính, chỉ trừ phần voucher.
-const realRevenue = (tx) => Math.max(0, txValue(tx) - voucherApplied(tx));
+// Đang lọc Tiền mặt / Chuyển khoản: chỉ phần của hình thức đó trong lượt trả kết hợp (API trả loc + loc_tien).
+const realRevenue = (tx) => (tx.loc ? Number(tx.loc_tien) || 0 : Math.max(0, txValue(tx) - voucherApplied(tx)));
 
 // --- Múi giờ VN (UTC+7, không DST) ---
 // Trước đây gom nhóm "hôm nay/tuần/tháng" + biểu đồ ngày + bộ lọc dùng GIỜ MÁY ADMIN (getFullYear...),
@@ -224,7 +225,8 @@ const RevenueDashboard = () => {
             const real = realRevenue(tx);
             b.code += applied;                                   // voucher (không tính doanh thu)
             const coQr = m.includes('qr') || m.includes('sepay');
-            if (coQr && m.includes('cash')) {
+            if (tx.loc) b[tx.loc] += real;
+            else if (coQr && m.includes('cash')) {
                 // Tiền mặt + QR (booth 0.0.23): phần tiền mặt = số máy đếm được, còn lại là QR.
                 const tienMat = Math.min(Math.max(Number(tx.cash_inserted) || 0, 0), real);
                 b.cash += tienMat;
@@ -350,6 +352,7 @@ const RevenueDashboard = () => {
     const paymentBreakdown = (tx) => {
         const v = voucherApplied(tx);
         const r = realRevenue(tx);
+        if (tx.loc && r < txValue(tx)) return `${tx.loc === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'} ${kShort(r)} trong lượt ${kShort(txValue(tx))}`;
         if (v > 0 && r > 0) {
             // Mã một phần (voucher + tiền mặt/QR): tách doanh thu THỰC thu được và phần voucher che.
             return `Doanh thu thực ${kShort(r)} - Voucher ${kShort(v)}`;

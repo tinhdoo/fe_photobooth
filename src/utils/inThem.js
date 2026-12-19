@@ -5,6 +5,7 @@ import axios from 'axios';
 import { API_URL, CLOUD_API_URL } from '../config/api';
 import { getDeviceId } from './deviceId';
 import { getCurrentPricing } from './pricing';
+import { dangVe } from './guiAnh.js';
 
 export const laDaiDoi = (printMode) => printMode === 'double_strip' || printMode === 'double_strip_horizontal';
 // Cùng cách suy khổ in với Edit (printerCopies) và Payment (soToCan): lệch nhau là thu tiền một số tờ, in số khác.
@@ -26,13 +27,22 @@ export function luaChonInThem(configs, layout, laTaiLen, giaLuot = null) {
     return [1, 2, 3, 4, 5].map((soTo) => ({ soLuong: dai ? soTo * 2 : soTo, soTo, soTien: moiTo * soTo }));
 }
 
+// 'Đang chờ máy in: Máy in hết giấy' (dev_be/app.py) -> 'Máy in hết giấy'.
+export const lyDoCho = (job) => String(job?.error_message || '').replace(/^Đang chờ máy in:\s*/, '');
+
 const ngu = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// Backend chỉ báo 'sent' khi MỌI tờ đã in xong (~12-15 s/tờ), lại còn phải chờ lượt gốc in nốt. Trước 0.0.46 chờ cố định 25 s:
+// in thêm từ 2 tờ là khách vừa trả tiền đã thấy "Chưa xác nhận được lệnh in" dù máy đang in bình thường.
+export const hanChoIn = (soTo) => 120000 + 30000 * Math.max(1, Number(soTo) || 1);
 
 /**
  * Dùng lại cùng mã khi kiểm tra lệnh. Chỉ 'sent' xác nhận đã gửi.
  * Hết hạn chờ không đồng nghĩa lệnh thất bại hay đã in ra giấy.
+ * `baoCho(lyDo)`: máy in chưa in được (hết giấy, mở nắp...) nên lệnh đang chờ; '' = đang in bình thường.
+ * `chiGui`: trả về ngay khi backend đã NHẬN lệnh (màn Kết quả tự theo dõi tiếp bằng hoiLenhIn).
  */
-export async function guiLenhInThem({ maInGoc, soTo, maLan, jobIdCu, choToiDa = 25000 }) {
+export async function guiLenhInThem({ maInGoc, soTo, maLan, jobIdCu, baoCho, chiGui = false, choToiDa = hanChoIn(soTo) }) {
     const res = jobIdCu ? { data: { job: { id: jobIdCu } } } : await axios.post(`${API_URL}/api/staff/sessions/${encodeURIComponent(maInGoc)}/reprint`, {
         copies: soTo,
         reason: 'extra',
@@ -41,6 +51,7 @@ export async function guiLenhInThem({ maInGoc, soTo, maLan, jobIdCu, choToiDa = 
     const jobId = res.data?.job?.id;
     if (res.data?.job?.status === 'sent') return res.data;
     if (!jobId) throw new Error('Không nhận được mã lệnh in. Vui lòng nhờ nhân viên kiểm tra.');
+    if (chiGui && res.data.job.status !== 'failed') return res.data;
     const het = Date.now() + choToiDa;
     let job = res.data.job;
     for (;;) {
@@ -55,6 +66,7 @@ export async function guiLenhInThem({ maInGoc, soTo, maLan, jobIdCu, choToiDa = 
             e.inHong = true;
             throw e;
         }
+        if (job?.status === 'pending') baoCho?.(lyDoCho(job));
         const conLai = het - Date.now();
         if (conLai <= 0) break;
         await ngu(Math.min(2000, conLai));
@@ -69,6 +81,16 @@ export async function guiLenhInThem({ maInGoc, soTo, maLan, jobIdCu, choToiDa = 
     const error = new Error('Chưa xác nhận được trạng thái lệnh in. Lệnh có thể vẫn đang chờ.');
     error.pending = jobId;
     throw error;
+}
+
+/** Trạng thái một lệnh in, null = chưa hỏi được. */
+export async function hoiLenhIn(jobId) {
+    try {
+        const r = await axios.get(`${API_URL}/api/print/jobs`, { params: { id: jobId }, timeout: 8000 });
+        return (Array.isArray(r.data) ? r.data : []).find((j) => j && j.id === jobId) || null;
+    } catch {
+        return null;
+    }
 }
 
 // Bản ghi doanh thu in thêm CHỜ GỬI, giữ trong localStorage: trang tải lại (Về trang chủ chỉ chờ 15 s) hay cloud
@@ -90,9 +112,10 @@ const ghiKho = (kho) => {
     }
 };
 
-async function guiMotBanGhi(muc) {
+async function guiMotBanGhi(muc, guiBu = false) {
     const coSo = CLOUD_API_URL || API_URL;
-    await axios.post(`${coSo}/api/sessions`, muc.body, { timeout: 20000 });
+    // chup_luc: gửi BÙ hôm sau vẫn tính vào ngày khách trả tiền. Gửi ngay thì để giờ của cloud (đồng hồ booth có thể sai).
+    await axios.post(`${coSo}/api/sessions`, guiBu ? { ...muc.body, chup_luc: muc.luc } : muc.body, { timeout: 20000 });
     const kho = docKho();
     delete kho[muc.body.session_id];
     ghiKho(kho);
@@ -135,7 +158,8 @@ export async function ghiLuotInThem({ maLan, maAlbum, sessionData, thanhToan, lu
         },
     };
     const kho = docKho();
-    kho[maLan] = { ...muc, luc: Date.now() };
+    muc.luc = Date.now();
+    kho[maLan] = muc;
     ghiKho(kho);
     let loi;
     for (let lan = 0; lan < 4; lan += 1) {
@@ -144,6 +168,7 @@ export async function ghiLuotInThem({ maLan, maAlbum, sessionData, thanhToan, lu
             return;
         } catch (e) {
             loi = e;
+            if (dangVe()) break; // khách đã bấm về: bản ghi nằm trong kho, lần mở sau gửi bù
             await ngu(3000 * (lan + 1));
         }
     }
@@ -162,7 +187,7 @@ export async function guiLaiInThemConKet() {
             continue;
         }
         try {
-            await guiMotBanGhi(muc);
+            await guiMotBanGhi(muc, true);
             console.log('[InThem] đã gửi bù doanh thu in thêm', ma);
         } catch (e) {
             if (e?.response?.status === 400) {

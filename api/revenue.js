@@ -1,8 +1,9 @@
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
 import { requireActiveAdmin, verifyAccountPassword } from '../lib/auth.js';
+import { suaCauHinhApp } from '../lib/cauHinh.js';
 
 function isMissingTable(error) {
-    return /Could not find the table|schema cache|does not exist/i.test(error?.message || '');
+    return /Could not find the table|does not exist/i.test(error?.message || '');
 }
 
 function toNumber(value) {
@@ -26,7 +27,24 @@ function matchesMethod(tx, method) {
     const current = String(tx.payment_method || tx.provider || '').toLowerCase();
     if (method === 'qr') return current.includes('qr') || current.includes('sepay');
     if (method === 'code') return current.includes('code');
+    // Lượt trả kết hợp (tiền mặt + QR, mã + tiền mặt...) cũng có tiền trong két. Trước 2026-12-18 chỉ lấy đúng 'cash' nên
+    // đối két luôn thấy thừa tiền.
+    if (method === 'cash') return current.includes('cash');
     return current === method;
+}
+
+// Phần tiền của MỘT hình thức (cash | qr) trong lượt, đã bỏ phần voucher che. Lọc theo hình thức thì cộng phần này, không
+// cộng cả giá lượt.
+export function phanTien(tx, method) {
+    const gia = toNumber(tx.value);
+    const m = String(tx.payment_method || '').toLowerCase();
+    const giaMa = m.includes('code') ? (toNumber(tx.payment_code_applied) || toNumber(tx.payment_code_value) || gia) : 0;
+    const thuc = Math.max(0, gia - Math.min(giaMa, gia));
+    const coTienMat = m.includes('cash');
+    const coQr = m.includes('qr') || m.includes('sepay');
+    if (method === 'cash') return !coTienMat ? 0 : coQr ? Math.min(Math.max(toNumber(tx.cash_inserted), 0), thuc) : thuc;
+    if (method === 'qr') return !coQr ? 0 : coTienMat ? thuc - phanTien(tx, 'cash') : thuc;
+    return gia;
 }
 
 function methodLabel(method) {
@@ -327,13 +345,17 @@ function ghepMeta(row) {
 }
 
 async function listDbSessions(supabase, startDate = '', endDate = '') {
-    // txDate session = created_at (chính xác) -> lọc created_at là an toàn tuyệt đối, không sót.
+    // txDate session = created_at (chính xác); nới cả hai đầu để ghép được đơn QR của lượt nằm ngoài khoảng, inRange chốt lại:
+    //  - cận trên: trả tiền hôm trước, lượt lưu hôm sau (bufferAfter);
+    //  - cận dưới: ngân hàng báo trễ, lượt lưu hôm trước còn đơn QR thành 'paid' hôm sau.
+    const tuNgay = bufferBefore(startDate);
+    const denNgay = bufferAfter(endDate);
     const rows = await fetchAllPaged((from, to) => {
         let q = supabase
             .from('photo_sessions')
             .select(SESSION_SELECT);
-        if (startDate) q = q.gte('created_at', startDate);
-        if (endDate) q = q.lte('created_at', endDate);
+        if (tuNgay) q = q.gte('created_at', tuNgay);
+        if (denNgay) q = q.lte('created_at', denNgay);
         return q
             .order('created_at', { ascending: false })
             .order('id', { ascending: false }) // tiebreaker -> total order, tránh trùng/sót ở ranh giới trang
@@ -343,6 +365,15 @@ async function listDbSessions(supabase, startDate = '', endDate = '') {
     return rows
         .map((session) => normalizeSessionTransaction(ghepMeta(session), 'db-session'))
         .filter((session) => session.id);
+}
+
+// Lượt được lưu SAU khi trả tiền: trả 23:49, lưu 00:01 (hoặc mất mạng, hôm sau mới gửi bù). Lọc ngày hôm trước mà không nạp
+// lượt đó thì đơn QR thành một giao dịch riêng của hôm trước, hôm sau lại tính lần nữa. Nạp dư rồi inRange chốt lại.
+const DEM_SAU_MS = 3 * 24 * 60 * 60 * 1000;
+function bufferAfter(iso) {
+    if (!iso) return '';
+    const t = new Date(iso).getTime();
+    return Number.isNaN(t) ? '' : new Date(t + DEM_SAU_MS).toISOString();
 }
 
 // Đệm cận dưới 1 ngày: payments có created_at <= paid_at (txDate). Nếu lọc created_at đúng bằng
@@ -412,30 +443,7 @@ async function readRevenueFilters(supabase) {
 
 async function writeRevenueResetAt(supabase) {
     const resetAt = new Date().toISOString();
-    const { data, error } = await supabase
-        .from('app_configs')
-        .select('config')
-        .eq('key', 'app')
-        .maybeSingle();
-
-    if (error && !isMissingTable(error)) throw error;
-
-    const currentConfig = data?.config && typeof data.config === 'object' && !Array.isArray(data.config)
-        ? data.config
-        : {};
-
-    const { error: writeError } = await supabase
-        .from('app_configs')
-        .upsert({
-            key: 'app',
-            config: {
-                ...currentConfig,
-                revenue_reset_at: resetAt,
-            },
-            updated_at: resetAt,
-        }, { onConflict: 'key' });
-
-    if (writeError && !isMissingTable(writeError)) throw writeError;
+    await suaCauHinhApp(supabase, (hienTai) => ({ ...hienTai, revenue_reset_at: resetAt }));
     return resetAt;
 }
 
@@ -457,30 +465,12 @@ async function clearBoothReports(supabase) {
 }
 
 async function hideBooth(supabase, deviceId) {
-    const { data, error } = await supabase
-        .from('app_configs')
-        .select('config')
-        .eq('key', 'app')
-        .maybeSingle();
-
-    if (error && !isMissingTable(error)) throw error;
-
-    const currentConfig = data?.config && typeof data.config === 'object' && !Array.isArray(data.config)
-        ? data.config
-        : {};
-    const existing = Array.isArray(currentConfig.hidden_booths) ? currentConfig.hidden_booths.map(String) : [];
-    if (!existing.includes(String(deviceId))) existing.push(String(deviceId));
-
-    const { error: writeError } = await supabase
-        .from('app_configs')
-        .upsert({
-            key: 'app',
-            config: { ...currentConfig, hidden_booths: existing },
-            updated_at: new Date().toISOString(),
-        }, { onConflict: 'key' });
-
-    if (writeError && !isMissingTable(writeError)) throw writeError;
-    return existing;
+    let an = [];
+    await suaCauHinhApp(supabase, (hienTai) => {
+        an = [...new Set([...(Array.isArray(hienTai.hidden_booths) ? hienTai.hidden_booths.map(String) : []), String(deviceId)])];
+        return { ...hienTai, hidden_booths: an };
+    });
+    return an;
 }
 
 export function mergeTransactions(payments, dbSessions, storageSessions) {
@@ -589,10 +579,15 @@ async function taiDoanhThu(supabase, query) {
         if (ten) t.staff_name = ten;
     });
 
-    const totalRevenue = transactions.reduce((sum, tx) => sum + toNumber(tx.value), 0);
+    if (paymentMethod === 'cash' || paymentMethod === 'qr') {
+        transactions.forEach((tx) => { tx.loc = paymentMethod; tx.loc_tien = phanTien(tx, paymentMethod); });
+    }
+    const tienCua = (tx) => (tx.loc ? tx.loc_tien : toNumber(tx.value));
+
+    const totalRevenue = transactions.reduce((sum, tx) => sum + tienCua(tx), 0);
     const paymentBreakdown = transactions.reduce((acc, tx) => {
         const key = tx.payment_method || 'unknown';
-        acc[key] = (acc[key] || 0) + toNumber(tx.value);
+        acc[key] = (acc[key] || 0) + tienCua(tx);
         return acc;
     }, {});
 

@@ -25,7 +25,7 @@ const GetReady = () => {
     const MIN_MS = 3000; // hiển thị ~3s để khách kịp đọc + tạo dáng
     const MAX_MS = 6000; // trần: không chờ camera quá lâu
 
-    const laChupLai = sessionData.retakeIndex !== undefined && sessionData.retakeIndex !== null;
+    const laChupLai = (sessionData.retakeIndex !== undefined && sessionData.retakeIndex !== null) || !!sessionData.retakeBackup; // chụp lại một tấm / cả bộ
     // Chế độ màn: 'dang_mo' (đang vào kênh, tối đa VAO_KENH_MS) -> 'qr' | 'thuong'. Quyết một lần lúc vào màn.
     const [che, setChe] = useState(() => (
         remoteOn && !laChupLai && remoteDungDuoc() && ketNoiRemote() === 'chua' ? 'dang_mo' : 'thuong'

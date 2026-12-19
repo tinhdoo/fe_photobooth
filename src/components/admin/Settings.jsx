@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { Camera, CheckCircle2, Printer, Save, RefreshCw, Settings as SettingsIcon, Monitor, Wifi, XCircle, Banknote, ChevronDown } from 'lucide-react';
 import DeviceManager from './DeviceManager';
 import GiaKhungGio from './GiaKhungGio';
 import { isLocalHost } from '../../utils/runtime';
 import { authHeader } from '../../utils/auth';
+import { khoaDaSua } from '../../utils/suaCauHinh';
 import { LAYOUTS } from '../../data/layouts';
 import { docGhiChuBoCuc, GHI_CHU_TOI_DA } from '../../utils/ghiChuBoCuc';
 
@@ -20,49 +21,58 @@ const loiLuuCauHinh = (error, macDinh) => ([401, 403].includes(error?.response?.
     ? 'Không có quyền lưu: đăng nhập lại bằng tài khoản admin trên trang quản lý cloud.'
     : macDinh);
 
+// Giá trị khi cloud chưa từng lưu khoá đó. Phải là HẰNG: mốc so "đã sửa" lấy từ đây chứ không lấy từ ô đang gõ.
+const MAC_DINH = {
+    price: '60000',
+    print_price: '20000',
+    mobile_price: '30000',
+    mobile_print_price: '10000',
+    session_timeout: '600',
+    mobile_session_timeout: '300',
+    session_capture_timeout: '300',
+    session_review_timeout: '120',
+    session_frame_timeout: '180',
+    id_studio_timeout: '300',
+    countdown: '5',
+    hotfolder_capture_timeout: '30',
+    canon_capture_timeout: '30',
+    printer_name: 'RX1HS',
+    printer_copies: '1',
+    printer_check_before_pay: 'true',
+    print_brightness: '0',
+    print_contrast: '0',
+    print_saturation: '0',
+    print_warmth: '0',
+    print_red: '0',
+    print_green: '0',
+    print_blue: '0',
+    camera_mode: 'canon',
+    hot_folder: 'C:/Photobooth_Input',
+    trigger_key: '{F8}',
+    price_schedule: '[]',
+    print_scale_x: '100',
+    print_scale_y: '100',
+    print_offset_x: '0',
+    print_offset_y: '0',
+    mode_switch_password: '',
+    photo_edit_enabled: 'false',
+    photo_edit_timeout: '200',
+    id_photo_price: '',
+    id_photo_print_price: '',
+};
+
 const Settings = ({ forceLocalAdmin = false }) => {
     const isLocalAdmin = isLocalHost() || forceLocalAdmin;
     const [activeTab, setActiveTab] = useState('general');
-    const [configs, setConfigs] = useState({
-        price: '60000',
-        print_price: '20000',
-        mobile_price: '30000',
-        mobile_print_price: '10000',
-        session_timeout: '600',
-        mobile_session_timeout: '300',
-        session_capture_timeout: '300',
-        session_review_timeout: '120',
-        session_frame_timeout: '180',
-        id_studio_timeout: '300',
-        countdown: '5',
-        hotfolder_capture_timeout: '30',
-        canon_capture_timeout: '30',
-        printer_name: 'RX1HS',
-        printer_copies: '1',
-        printer_check_before_pay: 'true',
-        print_brightness: '0',
-        print_contrast: '0',
-        print_saturation: '0',
-        print_warmth: '0',
-        print_red: '0',
-        print_green: '0',
-        print_blue: '0',
-        camera_mode: 'canon',
-        hot_folder: 'C:/Photobooth_Input',
-        trigger_key: '{F8}',
-        price_schedule: '[]',
-        print_scale_x: '100',
-        print_scale_y: '100',
-        print_offset_x: '0',
-        print_offset_y: '0',
-        mode_switch_password: '',
-        photo_edit_enabled: 'false',
-        photo_edit_timeout: '200',
-        id_photo_price: '',
-        id_photo_print_price: '',
-    });
+    const [configs, setConfigs] = useState(MAC_DINH);
     const [, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const configsRef = useRef(configs);
+    configsRef.current = configs;
+    // Cấu hình đúng như lúc tải về: Lưu chỉ gửi phần khác với bản này. null = chưa tải được -> khoá Lưu.
+    const gocRef = useRef(null);
+    const [daTai, setDaTai] = useState(false);
+    const [taiLoi, setTaiLoi] = useState(false);
     const [message, setMessage] = useState(null);
     const [hardware, setHardware] = useState(null);
     const [hardwareLoading, setHardwareLoading] = useState(false);
@@ -71,6 +81,13 @@ const Settings = ({ forceLocalAdmin = false }) => {
 
     useEffect(() => {
         fetchConfigs();
+        // Quay lại tab sau một lúc: chưa sửa gì thì tải lại, để không sửa trên số liệu cũ.
+        const quayLai = () => {
+            if (!gocRef.current || !Object.keys(khoaDaSua(gocRef.current, configsRef.current)).length) fetchConfigs();
+        };
+        window.addEventListener('focus', quayLai);
+        return () => window.removeEventListener('focus', quayLai);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     useEffect(() => {
@@ -83,9 +100,16 @@ const Settings = ({ forceLocalAdmin = false }) => {
 
     const fetchConfigs = async () => {
         setLoading(true);
+        const [gocTruoc, manTruoc] = [gocRef.current, configsRef.current];
         try {
             const res = await axios.get('/api/config');
-            if (res.data) {
+            if (res.data && typeof res.data === 'object') {
+                // Vừa gõ hoặc vừa Lưu trong lúc chờ: bản này cũ hơn màn hình, bỏ. Không bỏ thì giá vừa lưu hiện lại số cũ, và
+                // lần Lưu kế tiếp gửi số cũ đó lên.
+                if (gocTruoc && (gocRef.current !== gocTruoc || configsRef.current !== manTruoc)) return;
+                gocRef.current = { ...MAC_DINH, ...res.data };
+                setDaTai(true);
+                setTaiLoi(false);
                 // Merge with defaults to ensure keys exist. Booth local CHỈ dùng Canon middleware ->
                 // cố định camera_mode='canon' (đã bỏ ô chọn chế độ) để không kẹt ở hotfolder khi lưu.
                 setConfigs(prev => ({
@@ -96,6 +120,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
             }
         } catch (error) {
             console.error("Error fetching configs:", error);
+            if (!gocRef.current) setTaiLoi(true);
         } finally {
             setLoading(false);
         }
@@ -152,6 +177,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
     );
 
     const handleSave = async () => {
+        if (!gocRef.current) return;
         setSaving(true);
         setMessage(null);
         try {
@@ -160,8 +186,14 @@ const Settings = ({ forceLocalAdmin = false }) => {
             const giay = (k, d) => parseInt(configs[k], 10) || d;
             const tong = giay('session_capture_timeout', 300) + giay('session_review_timeout', 120)
                 + giay('session_frame_timeout', 180);
-            await axios.post('/api/config', { ...configs, session_timeout: String(tong) }, { headers: authHeader() });
-            setConfigs((prev) => ({ ...prev, session_timeout: String(tong) }));
+            const moi = { ...configs };
+            const daSua = khoaDaSua(gocRef.current, moi);
+            if (['session_capture_timeout', 'session_review_timeout', 'session_frame_timeout'].some((k) => k in daSua)) {
+                daSua.session_timeout = moi.session_timeout = String(tong);
+            }
+            if (Object.keys(daSua).length) await axios.post('/api/config', daSua, { headers: authHeader() });
+            gocRef.current = { ...gocRef.current, ...daSua };
+            if (daSua.session_timeout) setConfigs((prev) => ({ ...prev, session_timeout: daSua.session_timeout }));
             setMessage({ type: 'success', text: 'Cài đặt đã được lưu thành công!' });
         } catch (error) {
             console.error("Error saving configs:", error);
@@ -180,9 +212,15 @@ const Settings = ({ forceLocalAdmin = false }) => {
     // Lưu lịch giá NGAY xuống backend (POST /api/config merge từng key) -> thêm/xóa có hiệu lực liền,
     // không cần bấm "Lưu cấu hình"; reload cũng không bị lịch quay lại.
     const persistPriceSchedule = async (schedule) => {
+        // Chưa tải được cấu hình thì lịch đang hiện là rỗng: lưu là xoá hết khung giờ đang có.
+        if (!gocRef.current) {
+            setMessage({ type: 'error', text: 'Chưa tải được cấu hình, chưa lưu. Bấm Tải lại.' });
+            return;
+        }
         setPriceSchedule(schedule);
         try {
             await axios.post('/api/config', { price_schedule: JSON.stringify(schedule) }, { headers: authHeader() });
+            gocRef.current = { ...gocRef.current, price_schedule: JSON.stringify(schedule) };
         } catch (error) {
             console.error('Lưu lịch giá thất bại:', error);
             setMessage({ type: 'error', text: loiLuuCauHinh(error, 'Lưu lịch giá thất bại, thử lại.') });
@@ -358,8 +396,19 @@ const Settings = ({ forceLocalAdmin = false }) => {
         </section>
     );
 
+    const bangTaiLoi = (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-100 bg-red-50 p-3 text-sm font-bold text-red-700">
+            Chưa tải được cấu hình. Số đang hiện là mặc định, chưa lưu được.
+            <button type="button" onClick={fetchConfigs} className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-red-700 shadow-sm">Tải lại</button>
+        </div>
+    );
+
     if (isLocalAdmin) {
         const printer = hardware?.printer || {};
+        const printers = printer.available_printers || [];
+        const configured = configs.printer_name || '';
+        // Hàng đợi backend THỰC SỰ dùng cho cấu hình đang lưu (khớp đúng tên, RX1HS cũ, hoặc hàng đợi DNP chính duy nhất).
+        const selectedPrinter = printer.name || '';
         const camera = hardware?.camera || {};
         const bill = hardware?.bill || {};
         // Máy đọc tiền kết nối THEO NHU CẦU: lúc rảnh cổng đóng ('idle') là bình thường, không phải lỗi.
@@ -375,6 +424,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
 
         return (
             <div className="mx-auto max-w-6xl space-y-6 animate-fadeIn">
+                {taiLoi && bangTaiLoi}
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div>
                         <h1 className="text-2xl md:text-3xl font-bold text-[#1a1a2e] tracking-tight">Cài đặt phần cứng</h1>
@@ -569,14 +619,20 @@ const Settings = ({ forceLocalAdmin = false }) => {
                             <div className="grid gap-5 md:grid-cols-2">
                                 <label className="block">
                                     <span className="mb-2 block text-sm font-bold text-gray-700">Tên máy in Windows</span>
-                                    <input
-                                        type="text"
+                                    <select
                                         name="printer_name"
-                                        value={configs.printer_name}
+                                        value={configured}
                                         onChange={handleChange}
-                                        placeholder="RX1HS hoặc DNP DS-RX1HS"
                                         className="block w-full rounded-xl border-gray-200 px-4 py-3 text-sm focus:border-[#e63946] focus:ring-[#e63946]"
-                                    />
+                                    >
+                                        {!printers.includes(configured) && (
+                                            <option value={configured}>
+                                                {configured || 'Tự động'}{!selectedPrinter ? ' (không tìm thấy máy in)' : selectedPrinter !== configured ? ' → ' + selectedPrinter : ' (cấu hình hiện tại)'}
+                                            </option>
+                                        )}
+                                        {printers.map(name => <option key={name} value={name}>{name}</option>)}
+                                    </select>
+                                    {!printers.length && <span className="text-sm text-gray-500">Chưa đọc được danh sách máy in Windows.</span>}
                                 </label>
 
                                 <label className="block">
@@ -645,8 +701,8 @@ const Settings = ({ forceLocalAdmin = false }) => {
                 <div className="flex justify-end">
                     <button
                         onClick={handleSave}
-                        disabled={saving}
-                        className={`flex items-center justify-center gap-2 rounded-xl px-8 py-3 font-bold text-white shadow-lg shadow-[#e63946]/20 transition-all duration-200 ${saving ? 'bg-gray-400 cursor-not-allowed' : 'bg-[#e63946] hover:bg-[#3f6154]'}`}
+                        disabled={saving || !daTai}
+                        className={`flex items-center justify-center gap-2 rounded-xl px-8 py-3 font-bold text-white shadow-lg shadow-[#e63946]/20 transition-all duration-200 ${saving || !daTai ? 'bg-gray-400 cursor-not-allowed' : 'bg-[#e63946] hover:bg-[#3f6154]'}`}
                     >
                         {saving ? (
                             <>
@@ -728,6 +784,7 @@ const Settings = ({ forceLocalAdmin = false }) => {
 
             {activeTab === 'general' ? (
                 <div className="space-y-4">
+                    {taiLoi && bangTaiLoi}
                     {message && (
                         <div className={`animate-fadeIn rounded-xl border p-3 text-sm font-bold ${message.type === 'success' ? 'border-green-100 bg-green-50 text-green-700' : 'border-red-100 bg-red-50 text-red-700'}`}>
                             {message.text}
@@ -812,8 +869,8 @@ const Settings = ({ forceLocalAdmin = false }) => {
                     <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.5rem)] z-40 px-4 lg:static lg:flex lg:justify-end lg:px-0">
                         <button
                             onClick={handleSave}
-                            disabled={saving}
-                            className={`flex w-full items-center justify-center gap-2 rounded-xl px-8 py-3 font-bold text-white shadow-lg shadow-[#e63946]/20 transition-all duration-200 sm:w-auto ${saving ? 'cursor-not-allowed bg-gray-400' : 'bg-[#e63946] hover:bg-[#c1121f]'}`}
+                            disabled={saving || !daTai}
+                            className={`flex w-full items-center justify-center gap-2 rounded-xl px-8 py-3 font-bold text-white shadow-lg shadow-[#e63946]/20 transition-all duration-200 sm:w-auto ${saving || !daTai ? 'cursor-not-allowed bg-gray-400' : 'bg-[#e63946] hover:bg-[#c1121f]'}`}
                         >
                             {saving
                                 ? <><RefreshCw size={20} className="animate-spin" /> Đang lưu...</>

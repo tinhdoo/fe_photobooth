@@ -8,6 +8,7 @@ import { API_URL, CLOUD_API_URL } from '../config/api';
 import { getDeviceId } from '../utils/deviceId';
 import { chotDoMuot, daGuiDoMuot } from '../utils/doMuot';
 import { catLuotCho, xoaLuotCho } from '../utils/khoDoanhThu';
+import { vuaGioiHan, thuLai } from '../utils/guiAnh';
 
 const coSo = () => CLOUD_API_URL || API_URL;
 
@@ -16,13 +17,17 @@ const thanhBlob = (canvas, type = 'image/jpeg', q = 0.92) =>
 
 // Giống uploadFile của Edit.jsx: tối đa ~4,5 MB (giới hạn Vercel), 90 s đủ cho đường lên chậm.
 async function taiLen(blob, ten) {
-    const fd = new FormData();
-    fd.append('file', blob, ten);
     try {
-        const res = await axios.post(`${coSo()}/api/upload-cloud`, fd, {
-            headers: { 'Content-Type': 'multipart/form-data' },
-            timeout: 90000,
-        });
+        const file = await vuaGioiHan(blob);
+        // Khách đang đứng chờ QR: chỉ thử lại khi lỗi nhanh (mạng chớp).
+        const res = await thuLai(() => {
+            const fd = new FormData();
+            fd.append('file', file, ten);
+            return axios.post(`${coSo()}/api/upload-cloud`, fd, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+                timeout: 90000,
+            });
+        }, { cho: [1500], hanMs: 20000 });
         return { url: res.data.url, public_id: res.data.public_id };
     } catch (e) {
         throw new Error(e.response?.data?.error || e.message || 'Không rõ lỗi tải ảnh lên');

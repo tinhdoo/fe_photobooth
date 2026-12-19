@@ -1,5 +1,5 @@
 import { catLuotCho } from '../../utils/khoDoanhThu';
-import { maDuTien, ghiNhanQR, tongKet, mayInSanSang, mayAnhSanSang } from '../../utils/chotLuot';
+import { maDuTien, ghiNhanQR, ghiNhanMotPhan, cacKhoanQR, tongKet, mayInSanSang } from '../../utils/chotLuot';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useRef } from 'react';
@@ -9,7 +9,8 @@ import { useWorkflow } from '../../context/WorkflowContext';
 import { getDeviceId } from '../../utils/deviceId';
 import { errorMessage } from '../../utils/errorMessage';
 import { batDauDo, ghiLoi } from '../../utils/doMuot';
-import { guiLenhMayAnh, hoiTrangThaiMayAnh } from '../../utils/lenhMayAnh';
+import { theoDoiCanon } from '../../utils/theoDoiCanon';
+import { thuLai } from '../../utils/guiAnh';
 import DoiDiem from '../tichDiem/DoiDiem';
 import { xoaLuotDangDo, luuInThem, layTruong, luuLuotDangDo, TRUONG_LUOT } from '../../utils/luotDangDo';
 
@@ -55,10 +56,10 @@ const Payment = ({ inThem = null } = {}) => {
     if (!donQrRef.current) {
         donQrRef.current = (Array.isArray(dangTraCu?.donQr) ? dangTraCu.donQr : [])
             .filter((d) => d && d.code)
-            .map((d) => ({ code: d.code, amount: Number(d.amount) || 0, paid: false, order: d.order || null, taoLuc: d.taoLuc || Date.now() }));
+            .map((d) => ({ code: d.code, amount: Number(d.amount) || 0, paid: false, daNhan: Number(d.daNhan) || 0, order: d.order || null, taoLuc: d.taoLuc || Date.now() }));
     }
     // Các đơn ĐÃ TRẢ {code, amount}: tiền chuyển khoản đã nhận, cộng chung với tiền mặt + mã.
-    const [donDaTra, setDonDaTra] = useState([]);
+    const [donDaTra, setDonDaTra] = useState(() => cacKhoanQR(donQrRef.current)); // phần chuyển thiếu đã nhận trước khi trang tải lại
     const [errorModal, setErrorModal] = useState({ show: false, message: '' });
     // Trạng thái máy đọc tiền trên màn tiền mặt. Cổng COM chỉ mở KHI khách chọn tiền mặt (kết nối
     // theo nhu cầu) nên lúc vào màn chưa biết máy có nối được không: null = đang kết nối,
@@ -136,7 +137,7 @@ const Payment = ({ inThem = null } = {}) => {
     // cộng một lần.
     const danhDauDaTra = useCallback((maDon, received) => {
         if (!ghiNhanQR(donQrRef.current, maDon, received)) return;
-        setDonDaTra(donQrRef.current.filter(d => d.paid).map(({ code, amount }) => ({ code, amount })));
+        setDonDaTra(cacKhoanQR(donQrRef.current));
     }, []);
 
     const doiChieuQR = useCallback(async (don, timeout = 8000, stopped = () => false) => {
@@ -145,6 +146,10 @@ const Payment = ({ inThem = null } = {}) => {
                 params: { code: don.code }, timeout,
             });
             if (!stopped() && data?.status === 'paid') danhDauDaTra(don.code, data.received);
+            // Chuyển thiếu: cộng phần đã nhận, màn QR tự đổi sang mã cho phần còn lại.
+            else if (!stopped() && ghiNhanMotPhan(donQrRef.current, don.code, Number(data?.da_nhan))) {
+                setDonDaTra(cacKhoanQR(donQrRef.current));
+            }
         } catch (error) {
             console.warn('QR payment status check failed:', error.message);
         }
@@ -294,7 +299,8 @@ const Payment = ({ inThem = null } = {}) => {
                 if (donDaTra.length > 1) updateSessionData('sepayOrderCodes', donDaTra.map((d) => d.code));
             }
             nextStep();
-        }, 500);
+            // 500 ms: chờ máy đọc tiền đóng hẳn. Trả bằng chuyển khoản / mã thì cổng tiền chưa mở, khỏi bắt khách chờ.
+        }, cashRef.current > 0 || methodRef.current === 'cash' ? 500 : 0);
     }, [datXuLy, danhDauDaTra, sessionData.layout, doiChieuQR, doiChieuTienMat, laInThem, method, nextStep, price, updateSessionData, voucher]);
 
     // Cập nhật ref mỗi render để socket handler (tạo 1 lần) luôn thấy giá trị hiện tại.
@@ -305,7 +311,12 @@ const Payment = ({ inThem = null } = {}) => {
     // tiền, máy đang nhận / trả tờ, đang chốt thanh toán, đã nhận chuyển khoản, hoặc còn đơn chuyển khoản
     // trong hạn. Gán lại mỗi render -> luôn đọc trạng thái mới nhất.
     const giuPhienRef = useRef(() => false);
-    giuPhienRef.current = () => cashRef.current > 0 || !!billPending || dangXuLyRef.current || donDaTra.length > 0
+    // Lỗi lúc DÙNG mã mà không rõ cloud đã trừ mã chưa: giữ màn tới 15 phút cho khách gọi nhân viên, về trang chủ là mất mã lượt
+    // để gửi lại.
+    const loiMaTuRef = useRef(null);
+    if (!errorModal.show || !errorModal.coTheDaDung) loiMaTuRef.current = null;
+    else loiMaTuRef.current ||= Date.now();
+    giuPhienRef.current = () => cashRef.current > 0 || (loiMaTuRef.current !== null && Date.now() - loiMaTuRef.current < 15 * 60 * 1000) || !!billPending || dangXuLyRef.current || donDaTra.length > 0
         || donQrRef.current.some((d) => !d.paid && Date.now() - (d.taoLuc || 0) < QR_GIU_PHIEN_MS);
     useEffect(() => {
         if (!setIdleHold) return undefined;
@@ -335,7 +346,7 @@ const Payment = ({ inThem = null } = {}) => {
         if (dangXuLyRef.current || (!laInThem && sessionData.paymentStatus === 'completed')) return;
         const dangTra = {
             luotId: luotIdRef.current, cash: cashRef.current,
-            donQr: donQrRef.current.map(({code, amount, order, taoLuc}) => ({code, amount, order, taoLuc})),
+            donQr: donQrRef.current.map(({code, amount, order, taoLuc, daNhan}) => ({code, amount, order, taoLuc, daNhan})),
             voucher: voucher || null,
         };
         if (laInThem) luuInThem(sessionData, { ...inThemRef.current.trang, dangTra });
@@ -349,35 +360,52 @@ const Payment = ({ inThem = null } = {}) => {
     useEffect(() => {
         if (!chuaTraGi) return undefined;
         let huy = false;
-        let dangKiem = false;
+        let hen;
+        // Chỉ chặn khi CHẮC CHẮN hỏng. Ba kết quả khác nhau:
+        //  - sẵn sàng;
+        //  - chưa hỏi được (backend bận, đọc trạng thái hỏng một lần): không phải máy in hỏng -> hỏi lại sau 3 s, kéo dài mới chặn;
+        //  - máy in báo hỏng: khách đang chọn / quét QR / bỏ tiền thì hỏi lại một lần cho chắc, hai lần liền mới chặn.
+        // Trước 0.0.46 một lần đọc xấu thoáng qua là mất mã QR khách đang quét, 15 s sau mới hỏi lại.
+        let tot = Date.now();
+        let daTot = false;
+        let xau = 0;
+        const chan = (lyDo) => setMayIn((cu) => {
+            if (cu?.ready === false && cu.lyDo === lyDo) return cu;
+            if (cu?.ready !== false) ghiLoi('may_in_chan', lyDo);
+            return { ready: false, lyDo };
+        });
         const kiem = async () => {
-            if (dangKiem) return;
-            dangKiem = true;
+            let data = null;
             try {
-                const { data } = await axios.get(`${LOCAL_API_URL}/api/printer/ready`, {
+                ({ data } = await axios.get(`${LOCAL_API_URL}/api/printer/ready`, {
                     // In thêm: lệnh in lượt gốc thường vẫn đang chạy -> backend cộng cả số tờ còn trong hàng đợi.
                     params: laInThem ? { can: soToCan, cho_hang_doi: 1 } : { can: soToCan },
                     timeout: 10000,
-                });
-                if (huy) return;
-                if (!mayInSanSang(data)) {
-                    console.warn('[Payment] may in chua san sang:', data?.ly_do);
-                    setMayIn({ ready: false, lyDo: data?.ly_do || 'Máy in chưa sẵn sàng' });
-                } else {
-                    setMayIn({ ready: true });
-                }
+                }));
             } catch {
-                if (!huy) setMayIn({ ready: false, lyDo: 'Không kết nối được dịch vụ máy in. Đang thử lại.' });
-            } finally {
-                dangKiem = false;
+                data = null;
             }
+            if (huy) return;
+            let nghi = 3000;
+            if (mayInSanSang(data)) {
+                nghi = 15000;
+                tot = Date.now();
+                daTot = true;
+                xau = 0;
+                setMayIn((cu) => (cu?.ready ? cu : { ready: true }));
+            } else if (!data || data.khong_ro) {
+                if (Date.now() - tot > (daTot ? 45000 : 20000)) chan(data?.ly_do || 'Không kết nối được dịch vụ máy in. Đang thử lại.');
+            } else {
+                xau += 1;
+                console.warn('[Payment] may in chua san sang:', data.ly_do);
+                if (!daTot || xau >= 2) chan(data.ly_do || 'Máy in chưa sẵn sàng');
+            }
+            hen = setTimeout(kiem, nghi);
         };
         kiem();
-        // Kiểm lại định kỳ: máy in vừa được sửa thì mở lại, vừa hỏng trong lúc khách đứng chọn thì chặn kịp.
-        const timer = setInterval(kiem, 15000);
         return () => {
             huy = true;
-            clearInterval(timer);
+            clearTimeout(hen);
         };
     }, [chuaTraGi, laInThem, soToCan]);
     const chanMayIn = chuaTraGi && mayIn?.ready === false;
@@ -386,33 +414,13 @@ const Payment = ({ inThem = null } = {}) => {
     // máy ảnh mất (cáp lỏng, máy tắt, EDSDK treo) thì khách vẫn trả tiền rồi kẹt ở màn Chụp chờ nhân viên.
     // Tạm khóa ngay khi chưa xác minh được. Tiếp tục dò để tự mở khi Canon thức dậy.
     const [mayAnhMat, setMayAnhMat] = useState(null);
-    const mayAnhMatRef = useRef(false);
     const kiemMayAnh = (configs?.camera_mode || 'canon') === 'canon' && !laInThem && sessionData.source !== 'upload';
     useEffect(() => {
         if (!kiemMayAnh || !chuaTraGi) return undefined;
-        let huy = false;
-        let dangKiem = false;
-        const kiem = async () => {
-            if (dangKiem) return;
-            dangKiem = true;
-            try {
-                const tt = await hoiTrangThaiMayAnh('http://localhost:5001');
-                if (huy) return;
-                const mat = !mayAnhSanSang(tt);
-                if (mat) guiLenhMayAnh('http://localhost:5001/start-liveview');
-                if (mat && !mayAnhMatRef.current) ghiLoi('may_anh_mat_thanh_toan', 'Không xác minh được kết nối Canon');
-                mayAnhMatRef.current = mat;
-                setMayAnhMat(mat);
-            } finally {
-                dangKiem = false;
-            }
-        };
-        kiem();
-        const timer = setInterval(kiem, 4000);
-        return () => {
-            huy = true;
-            clearInterval(timer);
-        };
+        return theoDoiCanon((mat) => {
+            setMayAnhMat(mat);
+            if (mat) ghiLoi('may_anh_mat_thanh_toan', 'Canon chưa có hình sau 10 giây');
+        });
     }, [kiemMayAnh, chuaTraGi]);
     const chanMayAnh = kiemMayAnh && chuaTraGi && mayAnhMat;
     const dangKiemThietBi = chuaTraGi && (mayIn === null || (kiemMayAnh && mayAnhMat === null));
@@ -463,7 +471,7 @@ const Payment = ({ inThem = null } = {}) => {
 
         setLoading(true);
         try {
-            const res = await axios.post(`${CLOUD_API_URL}/api/codes`, { action: 'validate', code });
+            const res = await axios.post(`${CLOUD_API_URL}/api/codes`, { action: 'validate', code, device_id: getDeviceId() }, { timeout: 15000 });
             if (!res.data.valid || res.data.value <= 0) {
                 setErrorModal({ show: true, message: 'Mã không hợp lệ hoặc không còn giá trị.' });
                 return;
@@ -730,13 +738,14 @@ const Payment = ({ inThem = null } = {}) => {
             setLoading(true);
             const xongTaoQr = batDauDo('tao_qr');
             try {
-                const res = await axios.post(`${CLOUD_API_URL}/api/sepay-orders`, {
+                // Mạng chớp một lần thì tự thử lại (1 s, 3 s) trước khi báo khách. Đơn thừa trên cloud vô hại.
+                const res = await thuLai(() => axios.post(`${CLOUD_API_URL}/api/sepay-orders`, {
                     amount: soTien,
                     // In thêm: mã LẦN IN THÊM, không phải mã album gốc — Doanh thu ghép đơn theo session_id trước,
                     // mang mã gốc là tiền in thêm bị gộp vào lượt gốc (mất hẳn nếu bản ghi in thêm chưa lên).
                     session_id: luotIdRef.current,
                     device_id: getDeviceId(),
-                });
+                }, { timeout: 10000 }), { cho: [1000, 3000], hanMs: 20000 });
                 // Ghi nhận đơn kể cả khi khách đã rời màn QR: đơn có thật trên cloud, theo dõi cho chắc và
                 // dùng lại được nếu khách chọn lại chuyển khoản cùng số tiền.
                 if (res.data?.code) {
@@ -766,6 +775,13 @@ const Payment = ({ inThem = null } = {}) => {
             if (qrRequestRef.current === requestId) setLoading(false);
         };
     }, [method, qrOrder, qrError, conLai]);
+
+    // Đang ở màn báo lỗi QR thì cứ 6 giây tự thử lại: mạng có lại là mã hiện ra, khách khỏi phải Quay lại rồi chọn lại.
+    useEffect(() => {
+        if (method !== 'qr' || !qrError) return undefined;
+        const t = setTimeout(() => setQrError(''), 6000);
+        return () => clearTimeout(t);
+    }, [method, qrError]);
 
     useEffect(() => {
         // Hỏi trạng thái MỌI đơn QR chưa trả của bước này qua API cloud mỗi 2.5 s — ở mọi màn, không chỉ
@@ -889,11 +905,15 @@ const Payment = ({ inThem = null } = {}) => {
                 <div className="h-px flex-1 rounded-full" style={{ backgroundColor: `${primaryTextColor}40` }} />
             </div>
 
-            {chanMayAnh ? (
+            {kiemMayAnh && chuaTraGi && mayAnhMat === null && !chanMayIn ? (
+                <p role="status" className="flex items-center gap-3 py-8 text-xl font-semibold" style={{ color: primaryTextColor }}>
+                    <Loader2 size={26} className="animate-spin" /> Đang chuẩn bị máy ảnh…
+                </p>
+            ) : chanMayAnh ? (
                 <div className="w-full max-w-2xl rounded-3xl border border-red-200 bg-white/95 p-10 text-center shadow-md">
                     <Camera size={56} className="mx-auto mb-4 text-red-500" />
                     <p className="text-3xl font-bold" style={{ color: secondaryTextColor }}>Máy ảnh chưa sẵn sàng</p>
-                    <p className="mt-3 text-xl" style={{ color: primaryTextColor }}>Máy ảnh đang mất kết nối với máy tính.</p>
+                    <p className="mt-3 text-xl" style={{ color: primaryTextColor }}>Chưa nhận được hình từ máy ảnh.</p>
                     <p className="mt-6 text-lg font-bold" style={{ color: primaryTextColor }}>
                         Vui lòng gọi nhân viên. Bạn chưa phải trả tiền.
                     </p>

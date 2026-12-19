@@ -4,6 +4,7 @@
 // mở app. Cloud chỉ điền phần còn trống khi trùng mã lượt (api/sessions saveSession) nên gửi bù không ghi đè ảnh đã có.
 import axios from 'axios';
 import { API_URL, CLOUD_API_URL } from '../config/api';
+import { maLuotDangDo } from './luotDangDo.js';
 
 const KHO = 'LUOT_CHO_GHI';
 const docKho = () => {
@@ -44,8 +45,12 @@ export async function guiLaiLuotConKet() {
     const cu = Date.now() - 30 * 24 * 3600 * 1000;
     for (const [ma, muc] of Object.entries(docKho())) {
         if (!muc?.body || (muc.luc || 0) < cu) { xoaLuotCho(ma); continue; }
+        // Lượt khách ĐANG chụp (trang vừa tải lại giữa chừng): màn in sẽ lưu bản đầy đủ. Gửi bản dự phòng trước là album mất
+        // khung và vị trí ảnh.
+        if (ma === maLuotDangDo()) continue;
         try {
-            await axios.post(`${coSo}/api/sessions`, muc.body, { timeout: 20000 });
+            // chup_luc: mất mạng hôm nay, hôm sau gửi bù vẫn tính vào ngày khách chụp.
+            await axios.post(`${coSo}/api/sessions`, { ...muc.body, chup_luc: muc.luc }, { timeout: 20000 });
             xoaLuotCho(ma);
             console.log('[KhoDoanhThu] đã gửi bù doanh thu lượt', ma);
         } catch (e) {

@@ -5,6 +5,7 @@ import { LAYOUTS } from '../../data/layouts';
 import { motion, AnimatePresence } from 'framer-motion';
 import { detectFrameSlots, analyzeColorFrame, samplePixelColor } from '../../utils/frameDetection';
 import { makeThumbnailBlob } from '../../utils/imageThumb';
+import { authHeader } from '../../utils/auth';
 import ConfirmDialog from './ConfirmDialog';
 import MenuChon from '../common/MenuChon';
 
@@ -78,6 +79,7 @@ const FrameConfigEditor = ({ frame, onClose }) => {
     const [tolerance, setTolerance] = useState(30);              // dung sai màu 0..100
     const [sampling, setSampling] = useState(false);            // đang hút màu từ ảnh
     const [busy, setBusy] = useState(false);
+    const [chuaDoc, setChuaDoc] = useState(false);
     // Ảnh khung dùng để HIỂN THỊ overlay: đổi sang bản đã đục lỗ (blob) sau khi dò màu.
     const [overlayUrl, setOverlayUrl] = useState(frame.url);
     // Blob overlay đã đục lỗ chờ lưu (chỉ ghi đè lên server khi bấm Lưu).
@@ -149,8 +151,10 @@ const FrameConfigEditor = ({ frame, onClose }) => {
                     setConfig({ borderRadius: 0, boxes: getDefaultBoxes() });
                 }
             } catch (error) {
+                // KHÔNG hiện lưới mặc định: tưởng khung chưa có ô rồi bấm Lưu là mất các ô đã căn.
                 console.error("Error fetching config:", error);
-                setConfig({ borderRadius: 0, boxes: getDefaultBoxes() });
+                setChuaDoc(true);
+                setNotification({ show: true, message: 'Chưa đọc được ô ảnh của khung. Đóng rồi mở lại.', type: 'error' });
             }
         };
         fetchConfig();
@@ -174,7 +178,8 @@ const FrameConfigEditor = ({ frame, onClose }) => {
                 fd.append('file', punchedBlobRef.current, 'overlay.png');
                 await axios.post(
                     frameApiPath(`/api/frames?resource=overlay&layout=${encodeURIComponent(frame.layout)}&name=${encodeURIComponent(frame.name)}`),
-                    fd
+                    fd,
+                    { headers: authHeader() }
                 );
                 // Tạo LẠI thumbnail từ bản đã đục lỗ, nếu không grid vẫn hiện ảnh MÀU cũ.
                 try {
@@ -183,14 +188,15 @@ const FrameConfigEditor = ({ frame, onClose }) => {
                     tf.append('file', thumbBlob, 'thumb.png');
                     await axios.post(
                         frameApiPath(`/api/frames?resource=thumb&layout=${encodeURIComponent(frame.layout)}&name=${encodeURIComponent(frame.name)}`),
-                        tf
+                        tf,
+                        { headers: authHeader() }
                     );
                 } catch (thumbErr) {
                     console.warn('Không tạo lại được thumbnail sau khi đục lỗ:', thumbErr);
                 }
             }
             await axios.post(frameApiPath('/api/frames'), config, {
-                params: { layout: frame.layout, name: frame.name, resource: 'config' }
+                params: { layout: frame.layout, name: frame.name, resource: 'config' }, headers: authHeader()
             });
             setNotification({ show: true, message: "Lưu cấu hình thành công!", type: 'success' });
             setTimeout(() => onClose(), 1500); // Close after showing success message
@@ -845,7 +851,7 @@ const FrameConfigEditor = ({ frame, onClose }) => {
                                 </button>
                             </div>
 
-                            <button onClick={handleSave} disabled={busy} className="w-full py-4 bg-[#e63946] text-white rounded-xl font-bold hover:bg-[#c1121f] flex items-center justify-center gap-2 shadow-lg shadow-[#e63946]/20 disabled:opacity-60 disabled:cursor-not-allowed">
+                            <button onClick={handleSave} disabled={busy || chuaDoc} className="w-full py-4 bg-[#e63946] text-white rounded-xl font-bold hover:bg-[#c1121f] flex items-center justify-center gap-2 shadow-lg shadow-[#e63946]/20 disabled:opacity-60 disabled:cursor-not-allowed">
                                 {busy ? <Loader2 size={20} className="animate-spin" /> : <Save size={20} />} Lưu cấu hình
                             </button>
                         </div>

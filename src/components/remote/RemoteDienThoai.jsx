@@ -28,11 +28,11 @@ const Khung = ({ children, ketNoi }) => (
 );
 
 // Các ô ảnh của lượt: đã chụp (tick) / đang tới lượt (viền đỏ) / chưa chụp.
-const OAnh = ({ tong, daChup, hienTai }) => (
+const OAnh = ({ tong, daChup, hienTai, chupLai }) => (
     <div className="flex justify-center gap-2">
         {Array.from({ length: tong }).map((_, i) => {
-            const xong = i < daChup;
             const dangToi = i + 1 === hienTai;
+            const xong = i < daChup && !(chupLai && dangToi); // chụp lại một tấm: ô đó đang chờ chụp, các ô khác đã xong
             return (
                 <div
                     key={i}
@@ -139,7 +139,6 @@ const RemoteDienThoai = ({
     }
 
     // cho_bam / dem_nguoc / dang_chup: màn điều khiển chính
-    const duAnh = daChup >= tongAnh;
     return (
         <Khung ketNoi={ketNoi}>
             <div className="flex items-center justify-between pt-3">
@@ -150,7 +149,7 @@ const RemoteDienThoai = ({
                     <Clock size={15} /> {phutGiay(conLaiGiay)}
                 </span>
             </div>
-            <div className="mt-4"><OAnh tong={tongAnh} daChup={daChup} hienTai={anhHienTai} /></div>
+            <div className="mt-4"><OAnh tong={tongAnh} daChup={daChup} hienTai={anhHienTai} chupLai={trangThai === 'cho_bam'} /></div>
 
             <div className="flex flex-1 flex-col items-center justify-center py-6">
                 {trangThai === 'dem_nguoc' ? (
@@ -170,7 +169,8 @@ const RemoteDienThoai = ({
                     </div>
                 ) : (
                     <div className="flex flex-col items-center gap-5">
-                        <NutChup onChup={onChup} khoa={matKetNoi || duAnh || daBam} />
+                        {/* Booth chỉ báo 'cho_bam' khi đang chờ bấm thật. Đừng khoá theo số ảnh: chụp lại một tấm thì đã đủ ảnh mà vẫn cần bấm. */}
+                        <NutChup onChup={onChup} khoa={matKetNoi || daBam} />
                         <p className="text-base font-semibold text-[#8E6B4D]">Tạo dáng xong thì bấm — chụp ngay</p>
                         {!matKetNoi && tuChupSau != null && tuChupSau <= 10 && (
                             <p className="text-sm font-bold text-[#c1121f]">Booth tự chụp sau {tuChupSau} s nếu bạn chưa bấm</p>

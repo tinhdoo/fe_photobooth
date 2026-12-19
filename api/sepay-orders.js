@@ -25,9 +25,14 @@ async function getOrderStatus(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     if (!data) return json(res, 404, { error: 'Payment not found' });
     const received = Number(data.raw_payload?.transfer?.transferAmount);
+    // Khách chuyển THIẾU (chia đôi với bạn...): booth báo đã nhận bao nhiêu, còn thiếu bao nhiêu.
+    const daNhan = data.status === 'paid' ? 0
+        : (Array.isArray(data.raw_payload?.transfers) ? data.raw_payload.transfers : [])
+            .reduce((n, t) => n + (Number(t?.transferAmount) || 0), 0);
     return json(res, 200, {
         code: data.code, status: data.status, paid_at: data.paid_at,
         received: data.status === 'paid' && Number.isSafeInteger(received) && received > 0 ? received : null,
+        ...(daNhan > 0 ? { da_nhan: daNhan } : {}),
     });
 }
 
