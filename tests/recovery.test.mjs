@@ -61,8 +61,8 @@ test('broken, missing or hanging assets reject before print',async()=>{
     for (const src of [null,'broken','hanging']) await assert.rejects(printImage(src,10));
 });
 test('QR overpayment survives merging with a late session',async()=>{
-    const db={from(){return this},select(){return this},eq(){return this},order(){return this},
-        range(){return {data:[{id:1,session_id:'A',code:'Q1',amount:60000,received:100000}]}}};
+    const db={from(){this.thieu=false;return {...this}},select(){return this},eq(){return this},order(){return this},neq(){this.thieu=true;return this},not(){return this},
+        range(){return {data:this.thieu?[]:[{id:1,session_id:'A',code:'Q1',amount:60000,received:100000}]}}};
     const payments=await listPaymentTransactions(db);
     assert.equal(payments[0].tien_thua,40000);
     const merged=mergeTransactions(payments,[{id:'A',value:60000,payment_method:'qr'}],[]);

@@ -279,7 +279,7 @@ function parseStoragePublicId(publicId) {
 }
 
 // Thu các KEY R2 từ public_id 'r2:booth/...' (ảnh mới). Ảnh cũ (Supabase) không có prefix -> bỏ qua.
-function collectSessionR2Keys(session) {
+export function collectSessionR2Keys(session) {
     const keys = new Set();
     const add = (pid) => {
         const v = String(pid || '');
@@ -296,7 +296,7 @@ function collectSessionR2Keys(session) {
 
 // Song song có giới hạn: cron xử lý tới 200 lượt x ~10 file; xoá tuần tự (~0,1-0,2 s/file) vượt giới hạn
 // thời gian của function -> lần chạy bị cắt giữa chừng.
-async function removeR2Keys(keys, concurrency = 16) {
+export async function removeR2Keys(keys, concurrency = 16) {
     const hong = new Set();
     let next = 0;
     const worker = async () => {
@@ -545,7 +545,7 @@ export default async function handler(req, res) {
 
         if (req.query.action === 'cleanup') {
             if (req.method !== 'GET' && req.method !== 'POST') return methodNotAllowed(res);
-            return cleanupExpiredCloud(req, res, supabase);
+            return await cleanupExpiredCloud(req, res, supabase);
         }
 
         if (req.method === 'GET') {

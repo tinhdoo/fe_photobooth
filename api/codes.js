@@ -4,6 +4,7 @@ import {
 } from '../lib/auth.js';
 import { clientIp, docLuot, giayKhoa, chotLuot, cleanupRateLimits } from '../lib/rateLimit.js';
 import { randomInt } from 'node:crypto';
+import { docHet } from '../lib/docHet.js';
 import { congDau, doiDiem, truDauKhiDungMa, nvXem, nvSuaDau, nvXoaPin, adminTongQuan } from '../lib/tichDiem.js';
 
 const PAYMENT_CODE_RETENTION_DAYS = 15;
@@ -15,18 +16,6 @@ function randomPaymentCode() {
         code += alphabet[Math.floor(Math.random() * alphabet.length)];
     }
     return code;
-}
-
-// PostgREST trả tối đa ~1000 dòng một lần mà không báo -> đọc theo trang, kẻo kho / danh sách mã thiếu.
-async function docHet(trang, co = 1000, toiDa = 50) {
-    const het = [];
-    for (let i = 0; i < toiDa; i += 1) {
-        const { data, error } = await trang(i * co, (i + 1) * co - 1);
-        if (error) throw error;
-        het.push(...(data || []));
-        if ((data || []).length < co) break;
-    }
-    return het;
 }
 
 const MAX_PER_BATCH = 100;
@@ -456,7 +445,7 @@ async function login(req, res, supabase) {
         if (khoa > 0) return khoaDangNhap(khoa);
         if (!data.active) return json(res, 403, { error: 'Tài khoản đã bị khóa.' });
         if (!dungMatKhau) return saiMatKhau();
-        const token = signToken({ u: data.username, r: data.role }, ttl);
+        const token = signToken({ u: data.username, r: data.role, mk: data.password_hash }, ttl);
         return json(res, 200, {
             token,
             username: data.username,
@@ -517,11 +506,21 @@ async function createStaff(req, res, supabase) {
     return json(res, 201, publicAccount(data));
 }
 
+// Còn admin đang hoạt động nào KHÁC tài khoản này không -> chặn khoá / xoá admin cuối cùng, tránh tự khóa mình khỏi hệ thống.
+async function laAdminCuoi(supabase, id) {
+    const { data, error } = await supabase
+        .from('staff_accounts').select('id').eq('role', 'admin').eq('active', true);
+    if (error) throw error;
+    const ds = (data || []).map((a) => String(a.id));
+    return ds.length === 1 && ds[0] === id;
+}
+
 async function toggleStaff(req, res, supabase) {
     if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
     const id = String(req.body?.id || '').trim();
     const active = Boolean(req.body?.active);
     if (!id) return json(res, 400, { error: 'Thiếu ID tài khoản.' });
+    if (!active && await laAdminCuoi(supabase, id)) return json(res, 400, { error: 'Không thể khóa tài khoản Quản trị cuối cùng.' });
 
     const { data, error } = await supabase
         .from('staff_accounts')
@@ -534,7 +533,8 @@ async function toggleStaff(req, res, supabase) {
 }
 
 async function resetStaffPassword(req, res, supabase) {
-    if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
+    const admin = await requireActiveAdmin(req, res, supabase);
+    if (!admin) return undefined;
     const id = String(req.body?.id || '').trim();
     const password = String(req.body?.password || '');
     if (!id) return json(res, 400, { error: 'Thiếu ID tài khoản.' });
@@ -547,7 +547,11 @@ async function resetStaffPassword(req, res, supabase) {
         .select()
         .single();
     if (error) throw error;
-    return json(res, 200, publicAccount(data));
+    // Đổi mật khẩu của chính mình: cấp lại token cho máy đang dùng (giữ nguyên hạn), các máy khác phải đăng nhập lại.
+    const token = data.username === admin.u
+        ? signToken({ u: data.username, r: data.role, mk: data.password_hash }, Math.max(60, Number(admin.exp || 0) - Math.floor(Date.now() / 1000)))
+        : undefined;
+    return json(res, 200, { ...publicAccount(data), token });
 }
 
 async function renameStaff(req, res, supabase) {
@@ -573,18 +577,7 @@ async function deleteStaff(req, res, supabase) {
     const id = String(req.body?.id || '').trim();
     if (!id) return json(res, 400, { error: 'Thiếu ID tài khoản.' });
 
-    // Chặn xóa admin cuối cùng còn hoạt động -> tránh tự khóa mình khỏi hệ thống.
-    const { data: target } = await supabase.from('staff_accounts').select('role').eq('id', id).single();
-    if (target?.role === 'admin') {
-        const { count } = await supabase
-            .from('staff_accounts')
-            .select('id', { count: 'exact', head: true })
-            .eq('role', 'admin')
-            .eq('active', true);
-        if ((count || 0) <= 1) {
-            return json(res, 400, { error: 'Không thể xóa tài khoản Quản trị cuối cùng.' });
-        }
-    }
+    if (await laAdminCuoi(supabase, id)) return json(res, 400, { error: 'Không thể xóa tài khoản Quản trị cuối cùng.' });
 
     const { error } = await supabase.from('staff_accounts').delete().eq('id', id);
     if (error) throw error;
@@ -628,7 +621,8 @@ function chonMat(tyLe) {
 }
 
 async function docCauHinhXucXac(supabase) {
-    const { data } = await supabase.from('app_configs').select('config').eq('key', KHOA_XUC_XAC).maybeSingle();
+    const { data, error } = await supabase.from('app_configs').select('config').eq('key', KHOA_XUC_XAC).maybeSingle();
+    if (error && !thieuBang(error)) throw error; // đọc hỏng không phải là chưa cài: chương trình đang tắt sẽ thành đang bật
     const c = data?.config && typeof data.config === 'object' && !Array.isArray(data.config) ? data.config : {};
     const uuDai = {};
     for (let m = 1; m <= 6; m += 1) uuDai[m] = String(c.uu_dai?.[m] ?? '').slice(0, 80);
@@ -692,17 +686,20 @@ async function lichSuXucXac(req, res, supabase) {
     const dauNgayVn = Math.floor((Date.now() + VN) / 86400000) * 86400000 - VN;
     const tu = new Date(dauNgayVn - (ngay - 1) * 86400000).toISOString();
 
-    let q = supabase
-        .from('dice_rolls')
-        .select('id, face, uu_dai, staff_username, staff_name, created_at')
-        .gte('created_at', tu)
-        .order('created_at', { ascending: false })
-        .limit(1000);
-    if (claims.r !== 'admin' || req.query?.cua_toi) q = q.eq('staff_username', claims.u);
-    const { data, error } = await q;
-    if (error && thieuBang(error)) return json(res, 200, { thieu_bang: true, ngay, rolls: [] });
-    if (error) throw error;
-    return json(res, 200, { ngay, rolls: data || [] });
+    try {
+        const rolls = await docHet((dau, cuoi) => {
+            let q = supabase
+                .from('dice_rolls')
+                .select('id, face, uu_dai, staff_username, staff_name, created_at')
+                .gte('created_at', tu);
+            if (claims.r !== 'admin' || req.query?.cua_toi) q = q.eq('staff_username', claims.u);
+            return q.order('created_at', { ascending: false }).range(dau, cuoi);
+        });
+        return json(res, 200, { ngay, rolls });
+    } catch (error) {
+        if (thieuBang(error)) return json(res, 200, { thieu_bang: true, ngay, rolls: [] });
+        throw error;
+    }
 }
 
 export default async function handler(req, res) {

@@ -405,3 +405,188 @@ test('sửa hai máy và hai bố cục cùng lúc: không mất của nhau', as
         assert.deepEqual(dong('frame_order'), { strip_4: ['a.png'], grid_6: ['b.png'] });
     }
 });
+
+// ---------------------------------------------------------------- 22/12 đợt 2
+const { hashPassword: bam } = await nap('lib/auth.js');
+const lang = async (viec) => { const cu = [console.error, console.warn]; console.error = () => {}; console.warn = () => {}; try { return await viec(); } finally { [console.error, console.warn] = cu; } };
+const hongMotLan = (t, m, lan = 1) => (ten, method) => ten === t && method === m && lan-- > 0; // chỉ hỏng `lan` lần đầu
+const codesGoi = (action, them, headers = admin) => goi(codes, { body: { action, ...them }, headers });
+const nv = (u, role, mk, them = {}) => ({ id: u, username: u, role, active: true, password_hash: bam(mk), ...them });
+const vao = async (username, password) => ({ authorization: `Bearer ${(await codesGoi('login', { username, password }, {})).body.token}` });
+
+test('đọc tên máy bị lỗi: không đổi tên phòng thành tên mặc định của booth, không xoá danh sách máy khác', async () => {
+    bang.devices = [{ id: 'd3', device_id: 'may-3', name: 'Phòng 3' }];
+    bang.app_configs = [{ key: 'booth_machines', config: { 'may-1': { PC1: { version: '0.0.46', last_seen: luc(0) } } }, updated_at: luc(-5) }];
+    const nhip = () => goi(devices, { body: { action: 'heartbeat', deviceId: 'may-3', name: 'Máy Chụp 1', machine: { hostname: 'PC3', version: '0.0.46' } } });
+    tuyChinh.loiBang = (t, m) => m === 'GET' && (t === 'devices' || t === 'app_configs');
+    await lang(nhip);
+    assert.equal(bang.devices[0].name, 'Phòng 3');
+    assert.deepEqual(Object.keys(bang.app_configs[0].config), ['may-1']);
+    tuyChinh.loiBang = null;
+    assert.equal((await nhip()).body.name, 'Phòng 3');
+    assert.deepEqual(Object.keys(bang.app_configs[0].config).sort(), ['may-1', 'may-3']);
+    const { updated_at } = bang.app_configs[0];
+    await nhip();
+    assert.equal(bang.app_configs[0].updated_at, updated_at); // không có gì mới: không ghi lại mỗi phút
+});
+
+test('cộng dấu: database lỗi một nhịp vẫn cộng đúng một dấu; lỗi hẳn thì khách bấm lại vẫn được cộng', async () => {
+    const datThe = () => {
+        bang.loyalty_cards = [{ phone: '0905123456', stamps: 4, pin_hash: 'x', updated_at: luc(-9), last_stamp_at: luc(-9) }];
+        bang.loyalty_log = [];
+        bang.photo_sessions = [{ id: 1, uuid: 'luot-0001', amount: 60000, payment_method: 'cash', meta_data: {}, created_at: luc(-1) }];
+    };
+    const cong = () => lang(() => goi(codes, { body: { action: 'td-cong', phone: '0905123456', session_id: 'luot-0001' } }).catch((e) => ({ loi: e.message })));
+    for (const che of ['loiBang', 'matPhanHoi']) { // hỏng trước khi ghi / ghi rồi mà mất phản hồi
+        datThe(); tuyChinh[che] = hongMotLan('loyalty_cards', 'PATCH');
+        assert.equal((await cong()).status, 200, che);
+        assert.deepEqual([bang.loyalty_cards[0].stamps, bang.loyalty_log.length], [5, 1], che);
+        assert.equal((await cong()).body.da_cong_truoc, true);
+        assert.equal(bang.loyalty_cards[0].stamps, 5, che);
+        tuyChinh[che] = null;
+    }
+    datThe(); tuyChinh.loiBang = (t, m) => t === 'loyalty_cards' && m === 'PATCH';
+    assert.notEqual((await cong()).status, 200);
+    assert.deepEqual([bang.loyalty_cards[0].stamps, bang.loyalty_log.length], [4, 0]);
+    tuyChinh.loiBang = null;
+    assert.equal((await cong()).status, 200);
+    assert.equal(bang.loyalty_cards[0].stamps, 5);
+});
+
+test('dùng voucher tích điểm: database lỗi một nhịp thì thẻ vẫn về 0, không đổi được lần hai', async () => {
+    for (const [che, m] of [['loiBang', 'PATCH'], ['matPhanHoi', 'PATCH'], ['loiBang', 'GET']]) {
+        bang.loyalty_cards = [{ tenant_id: 'A', phone: '0905123456', stamps: 10, pin_hash: 'x', updated_at: luc(-9), last_stamp_at: luc(-9) }];
+        bang.loyalty_log = [];
+        bang.payment_codes = [{ id: 'c1', tenant_id: 'A', code: '111111', value: 100000, is_used: false, loyalty_phone: '0905123456', loyalty_stamps: 10, expires_at: luc(20) }];
+        tuyChinh[che] = hongMotLan('loyalty_cards', m);
+        const kq = await lang(() => goi(codes, { body: { action: 'use', id: 'c1', session_id: 'luot-1' } }));
+        assert.equal(kq.status, 200, JSON.stringify(kq.body));
+        assert.deepEqual([bang.loyalty_cards[0].stamps, bang.loyalty_log.map((d) => [d.kind, d.stamps_truoc])], [0, [['doi', 10]]], `${che} ${m}`);
+        tuyChinh[che] = null;
+    }
+});
+
+test('đổi mật khẩu nhân viên: máy đã đăng nhập từ trước phải đăng nhập lại; admin tự đổi thì máy đang dùng vẫn vào', async () => {
+    bang.staff_accounts = [nv('chu', 'admin', 'matkhau1'), nv('nv1', 'staff', 'matkhau1')];
+    const [chu, chuMayKhac, mayCu] = [await vao('chu', 'matkhau1'), await vao('chu', 'matkhau1'), await vao('nv1', 'matkhau1')];
+    const xem = (h) => codesGoi('stock', {}, h).then((k) => k.status);
+    assert.deepEqual([await xem(chu), await xem(mayCu)], [200, 200]);
+    const doi = await codesGoi('staff-reset', { id: 'nv1', password: 'matkhau2' }, chu);
+    assert.deepEqual([doi.status, doi.body.token], [200, undefined]);
+    assert.deepEqual([await xem(mayCu), await xem(await vao('nv1', 'matkhau2')), await xem(chu)], [401, 200, 200]);
+    const tuDoi = await codesGoi('staff-reset', { id: 'chu', password: 'matkhau3' }, chu);
+    assert.deepEqual([await xem(chuMayKhac), await xem({ authorization: `Bearer ${tuDoi.body.token}` })], [401, 200]);
+    assert.ok(!JSON.stringify([doi.body, tuDoi.body]).includes('pbkdf2'));
+    // Token cấp trước bản này (không mang dấu mật khẩu) vẫn dùng được tới khi hết hạn: cập nhật web không đá nhân viên ra.
+    assert.equal(await xem({ authorization: `Bearer ${signToken({ u: 'nv1', r: 'staff', t: 'A' })}` }), 200);
+});
+
+test('không khoá / xoá được admin cuối cùng, kể cả khi đọc danh sách bị lỗi; admin đã khoá thì xoá được', async () => {
+    bang.staff_accounts = [nv('chu', 'admin', 'matkhau1'), nv('chu2', 'admin', 'matkhau1', { active: false })];
+    const chu = await vao('chu', 'matkhau1');
+    assert.equal((await codesGoi('staff-toggle', { id: 'chu', active: false }, chu)).status, 400);
+    assert.equal((await codesGoi('staff-delete', { id: 'chu' }, chu)).status, 400);
+    let lan = 0;
+    tuyChinh.loiBang = (t, m) => t === 'staff_accounts' && m === 'GET' && ++lan > 1; // lần 1 = kiểm đăng nhập
+    assert.equal((await lang(() => codesGoi('staff-delete', { id: 'chu' }, chu))).status, 500);
+    tuyChinh.loiBang = null;
+    assert.equal(bang.staff_accounts.length, 2);
+    assert.equal((await codesGoi('staff-delete', { id: 'chu2' }, chu)).status, 200);
+    assert.deepEqual(bang.staff_accounts.map((a) => a.id), ['chu']);
+});
+
+test('khách chuyển thiếu rồi bỏ đi: Doanh thu hiện khoản đã nhận; phần thiếu trả tiền mặt thì không tính hai lần', async () => {
+    const don = (code, tu, them = {}) => ({ id: code, code, session_id: `don-${code}`, amount: 60000, status: 'pending', created_at: luc(-5), paid_at: null, raw_payload: { device_id: 'may-1', transfers: tu.map((so) => ({ transferAmount: so })) }, ...them });
+    bang.payments = [don('TOMA11111111', [20000, 10000]), don('TOMA22222222', [30000]), don('TOMA33333333', [], { raw_payload: { device_id: 'may-1' } })];
+    bang.photo_sessions = [{ id: 1, uuid: 'luot-2222', amount: 60000, payment_method: 'cash+qr', status: 'active', created_at: luc(-3), meta_data: { device_id: 'may-1', payment_method: 'cash+qr', cash_inserted: 30000, sepay_order_code: 'TOMA22222222' } }];
+    const xem = (query = {}) => goi(revenue, { method: 'GET', query, headers: admin }).then((k) => k.body);
+    const kq = await xem();
+    assert.deepEqual(kq.transactions.map((t) => [t.value, !!t.chuyen_thieu, t.device_id, t.tien_thua || 0]).sort(), [[30000, true, 'may-1', 0], [60000, false, 'may-1', 0]]);
+    assert.equal(kq.totalRevenue, 90000);
+    assert.equal(kq.transactions.find((t) => !t.chuyen_thieu).status, 'active');
+    assert.equal((await xem({ paymentMethod: 'qr' })).totalRevenue, 60000);
+    assert.equal((await xem({ paymentMethod: 'cash' })).totalRevenue, 30000);
+});
+
+test('webhook: nội dung có tên quán hoặc số nối liền sau mã vẫn vào đúng đơn', async () => {
+    for (const content of ['tomatophotobooth TOMA12345678', 'TOMATOMA12345678', 'TOMA123456782026 CK nhanh', 'CK toma12345678.']) {
+        bang.payments = [{ id: 'p1', code: 'TOMA12345678', amount: 60000, status: 'pending', raw_payload: {} }];
+        const kq = await goi(webhook, { body: { id: 9, transferAmount: 60000, transferType: 'in', content }, headers: { 'x-api-key': 'khoa-sepay-test' } });
+        assert.deepEqual([kq.status, kq.body.code, bang.payments[0].status], [200, 'TOMA12345678', 'paid'], content);
+    }
+    const la = await goi(webhook, { body: { id: 10, transferAmount: 60000, transferType: 'in', content: 'tomatophotobooth TOMA99999999' }, headers: { 'x-api-key': 'khoa-sepay-test' } });
+    assert.deepEqual([la.status, la.body.message], [200, 'Payment not found']);
+});
+
+test('khung: trang quản lý báo lỗi khi không đọc được thứ tự (booth vẫn nhận khung); xoá được khung tên gốc có ngoặc', async () => {
+    const thuMuc = 'tomato/frames/strip_4';
+    const dat = (...ten) => ten.forEach((t) => kho.set(`${thuMuc}/${t}`, { buf: Buffer.from('{}'), luc: luc(0) }));
+    const con = () => [...kho.keys()].filter((k) => k.startsWith(thuMuc)).map((k) => k.slice(thuMuc.length + 1)).sort();
+    dat('a.png', 'a.png.config.json');
+    tuyChinh.loiBang = (t, m) => t === 'app_configs' && m === 'GET';
+    const xem = (them) => lang(() => goi(frames, { method: 'GET', query: { layout: 'strip_4', ...them } })).then((k) => k.status);
+    assert.deepEqual([await xem({}), await xem({ tat_ca: '1' })], [200, 500]);
+    tuyChinh.loiBang = null;
+    const xoa = (name) => goi(frames, { method: 'DELETE', query: { layout: 'strip_4', name }, headers: admin });
+    dat('Khung (1).png', 'Khung _1_.png.config.json', 'Khung _1_.png.icon.png');
+    assert.equal((await xoa('Khung (1).png')).status, 200);
+    assert.deepEqual(con(), ['a.png', 'a.png.config.json']);
+    dat('Khung (1).png', 'Khung _1_.png', 'Khung _1_.png.config.json'); // hai khung khác nhau: chỉ xoá đúng tấm được chọn
+    await xoa('Khung (1).png');
+    assert.deepEqual(con(), ['Khung _1_.png', 'Khung _1_.png.config.json', 'a.png', 'a.png.config.json']);
+    await xoa('a.png');
+    assert.deepEqual(con(), ['Khung _1_.png', 'Khung _1_.png.config.json']);
+});
+
+test('độ mượt 30 ngày đọc hết các lượt, không dừng ở 1000', async () => {
+    bang.photo_sessions = Array.from({ length: 1700 }, (_, i) => ({ id: i, uuid: `u${i}`, created_at: luc(-i), meta_data: { device_id: 'may-1', do_muot: { buoc: {} } } }));
+    const kq = await goi(devices, { method: 'GET', query: { resource: 'do-muot', ngay: '30' }, headers: admin });
+    assert.equal(kq.status, 200, JSON.stringify(kq.body));
+    assert.ok(JSON.stringify(kq.body).includes('1700'), JSON.stringify(kq.body).slice(0, 300));
+});
+
+// ---------------------------------------------------------------- 22/12 đợt 2, chỉ bản production
+test('xoá doanh thu khi có hàng nghìn lượt: xoá hết, kể cả ảnh trên R2; ảnh xoá hỏng thì giữ nguyên dữ liệu', async () => {
+    Object.assign(process.env, { R2_ACCOUNT_ID: 'tk', R2_ACCESS_KEY_ID: 'a', R2_SECRET_ACCESS_KEY: 'b', R2_PHOTOS_BUCKET: 'anh', R2_PHOTOS_PUBLIC_URL: 'https://r2.test', PHOTO_STORAGE: 'r2' });
+    const goc = globalThis.fetch; const daXoa = []; let r2Hong = true;
+    globalThis.fetch = (u, o) => {
+        if (!String(u).includes('r2.cloudflarestorage.com')) return goc(u, o);
+        if (r2Hong) return Promise.resolve(new Response('', { status: 500 }));
+        daXoa.push(new URL(u).pathname); return Promise.resolve(new Response(null, { status: 204 }));
+    };
+    try {
+        bang.staff_accounts = [nv('chu', 'admin', 'matkhau1')];
+        const chu = await vao('chu', 'matkhau1');
+        bang.payment_codes = Array.from({ length: 120 }, (_, i) => ({ id: `m${i}`, code: String(100000 + i), is_used: false }));
+        bang.payments = [{ id: 'p1', code: 'TOMA12345678', amount: 1, status: 'paid', created_at: luc(-1) }];
+        bang.photo_sessions = Array.from({ length: 1300 }, (_, i) => ({ id: crypto.randomUUID(), uuid: `u${i}`, status: i < 3 ? 'active' : 'expired', composite_public_id: `r2:booth/2026-12-22/${i}.jpg`, photos: [], meta_data: {}, created_at: luc(-9) }));
+        const xoa = (password) => lang(() => goi(revenue, { body: { action: 'reset', password }, headers: chu }));
+        const dem = () => [bang.photo_sessions.length, bang.payment_codes.length, bang.payments.length];
+        assert.equal((await xoa('sai')).status, 403);
+        assert.equal((await xoa('matkhau1')).status, 500);
+        assert.deepEqual(dem(), [1300, 120, 1]);
+        r2Hong = false;
+        const kq = await xoa('matkhau1');
+        assert.equal(kq.status, 200, JSON.stringify(kq.body));
+        assert.deepEqual(dem(), [0, 0, 0]);
+        assert.deepEqual([kq.body.deleted.deletedSessions, kq.body.deleted.deletedCodes], [1300, 120]);
+        assert.deepEqual(daXoa.sort(), [0, 1, 2].map((i) => `/anh/booth/2026-12-22/${i}.jpg`));
+    } finally { globalThis.fetch = goc; ['R2_ACCOUNT_ID', 'PHOTO_STORAGE'].forEach((k) => delete process.env[k]); }
+});
+
+test('xúc xắc: không đọc được cài đặt thì báo lỗi, không tự bật chương trình đang tắt', async () => {
+    bang.staff_accounts = [nv('nv1', 'staff', 'matkhau1')];
+    const h = await vao('nv1', 'matkhau1');
+    bang.app_configs = [{ key: 'xuc_xac', config: { bat: false, uu_dai: { 1: 'Giảm 10K' } }, updated_at: luc(-5) }];
+    assert.equal((await codesGoi('dice-roll', {}, h)).status, 403);
+    tuyChinh.loiBang = (t) => t === 'app_configs';
+    assert.equal((await lang(() => codesGoi('dice-roll', {}, h))).status, 500);
+    assert.equal(bang.dice_rolls?.length || 0, 0);
+});
+
+test('bản sao cấu hình trong storage hỏng: giá đã lưu vào database thì không báo lưu lỗi', async () => {
+    datApp({ price: 60000 });
+    tuyChinh.loiKho = (viec) => viec === 'ghi';
+    assert.equal((await lang(() => goi(config, { body: { price: 70000 }, headers: admin }))).status, 200);
+    assert.equal(app().price, 70000);
+});

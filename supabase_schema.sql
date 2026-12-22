@@ -115,11 +115,6 @@ create index if not exists mobile_uploads_created_at_idx on mobile_uploads (crea
 alter table mobile_uploads enable row level security;
 
 drop policy if exists "mobile_uploads_public_read" on mobile_uploads;
-create policy "mobile_uploads_public_read"
-on mobile_uploads
-for select
-to anon
-using (true);
 
 -- Mobile uploads are inserted server-side through Vercel API using
 -- SUPABASE_SERVICE_ROLE_KEY.

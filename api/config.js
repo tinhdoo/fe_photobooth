@@ -118,9 +118,15 @@ export default async function handler(req, res) {
                 else delete next.price_updated_at;
                 return next;
             };
-            const next = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket))
-                || tron(await readConfig(supabase, bucket)); // chưa có bảng: chỉ còn bản trong storage
-            await ghiBanSao(supabase, bucket, next);
+            const daLuu = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket));
+            const next = daLuu || tron(await readConfig(supabase, bucket)); // chưa có bảng: chỉ còn bản trong storage
+            try {
+                await ghiBanSao(supabase, bucket, next);
+            } catch (e) {
+                // Database đã lưu thì booth đã nhận giá mới: báo "lưu lỗi" vì bản sao hỏng là báo sai.
+                if (!daLuu) throw e;
+                console.warn('Config storage backup failed:', e?.message || e);
+            }
             return json(res, 200, next);
         }
 

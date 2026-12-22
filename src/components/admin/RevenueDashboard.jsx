@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
 import { DollarSign, Calendar, TrendingUp, Download, Eye, Filter, ChevronDown, ChevronUp, Clock, CheckCircle, Banknote, QrCode, Hash, Check, Trash2, Pencil, X, Loader2 } from 'lucide-react';
-import { io } from "socket.io-client";
 
 import { CLOUD_API_URL } from '../../config/api';
 import MenuChon from '../common/MenuChon';
@@ -235,7 +234,7 @@ const RevenueDashboard = () => {
             else if (!m.includes('code') || m.includes('cash')) b.cash += real; // pure 'code' -> real=0
             b.total += real;                                     // doanh thu thật = cash + qr
             b.count += 1;
-            if (!tx.in_them) b.luot += 1; // in thêm ở màn Kết quả: giao dịch riêng, không phải lượt chụp mới
+            if (!tx.in_them && !tx.chuyen_thieu) b.luot += 1; // in thêm ở màn Kết quả: giao dịch riêng, không phải lượt chụp mới
         });
         return Array.from(map.values()).sort((a, b) => b.total - a.total);
     }, [stats.transactions]);
@@ -254,7 +253,7 @@ const RevenueDashboard = () => {
         // Ngày trong ô lọc là NGÀY THEO GIỜ VN (admin nghĩ theo VN) -> dựng mốc VN tuyệt đối gửi API,
         // tránh new Date("YYYY-MM-DD") bị hiểu là nửa đêm UTC -> lệch 7h.
         const todayKey = vnNowBounds().todayKey;
-        const startStr = dateRange.startDate || todayKey;
+        const startStr = dateRange.startDate || dateRange.endDate || todayKey; // chỉ chọn Đến ngày: xem đúng ngày đó
         const endStr = dateRange.endDate || todayKey;
         const [sh = 0, sm = 0] = (dateRange.startTime || '00:00').split(':').map(Number);
         const [eh = 23, em = 59] = (dateRange.endTime || '23:59').split(':').map(Number);
@@ -299,17 +298,6 @@ const RevenueDashboard = () => {
 
     useEffect(() => {
         fetchRevenue();
-
-        const socket = io('/', {
-            transports: ['polling']
-        });
-
-        socket.on('revenue_reset', () => {
-            fetchRevenue();
-            fetchDevices();
-        });
-
-        return () => socket.disconnect();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -456,7 +444,7 @@ const RevenueDashboard = () => {
             if (!tx.used_at) return;
             const txTime = new Date(tx.used_at).getTime();
             const val = realRevenue(tx); // voucher đã bị loại khỏi doanh thu
-            if (txTime >= startOfDay) { today += val; todayCount += 1; }
+            if (txTime >= startOfDay) { today += val; if (!tx.chuyen_thieu) todayCount += 1; }
             if (txTime >= startOfWeek) week += val;
             if (txTime >= startOfMonth) month += val;
         });

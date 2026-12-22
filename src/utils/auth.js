@@ -16,6 +16,12 @@ export function saveAuth(auth, remember) {
     other.removeItem('isAuthenticated');
 }
 
+// Thay token của phiên đang đăng nhập, giữ nguyên chỗ lưu (có / không ghi nhớ).
+export function saveToken(token) {
+    const cu = getAuth();
+    if (cu) saveAuth({ ...cu, token }, !!localStorage.getItem(KEY));
+}
+
 export function getAuth() {
     try {
         const raw = localStorage.getItem(KEY) || sessionStorage.getItem(KEY);

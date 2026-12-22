@@ -174,6 +174,7 @@ const IdPhotoStudio = () => {
 
     const anhLonRef = useRef(null);   // canvas ảnh lớn (một ô)
     const toRef = useRef(null);       // canvas tờ in xem trước
+    const vuaDoiRef = useRef(null);   // tấm máy tự chuyển sang vì tấm khách chọn xử lý hỏng: giữ câu báo khi vẽ xong tấm đó
     const tamTotRef = useRef(null);   // tấm gần nhất đã xử lý được
     const hongRef = useRef(new Set()); // các tấm xử lý hỏng
     const anhDaChupRef = useRef(anhDaChup);
@@ -351,6 +352,7 @@ const IdPhotoStudio = () => {
                         hongRef.current.add(cur.src);
                         const ds = anhDaChupRef.current;
                         const tot = tamTotRef.current && !hongRef.current.has(tamTotRef.current) ? tamTotRef.current : ds.find((u) => !hongRef.current.has(u));
+                        vuaDoiRef.current = tot ? { src: tot, den: Date.now() + 8000 } : null;
                         if (tot) setChonAnh(ds.indexOf(tot));
                         setCanhBao(tot ? 'Tấm vừa chọn xử lý không được, đã chuyển sang tấm khác.' : 'Xử lý ảnh lỗi: ' + e.message);
                     }
@@ -364,7 +366,7 @@ const IdPhotoStudio = () => {
                 else if (prep.phongDaiCanThiet > 1.15) {
                     setCanhBao('Ảnh gốc hơi nhỏ so với khuôn ảnh thẻ (thiếu ' +
                         Math.round((prep.phongDaiCanThiet - 1) * 100) + '% chiều cao) — nên chụp gần hơn để nét hơn.');
-                } else setCanhBao('');
+                } else if (vuaDoiRef.current?.src !== cur.src || Date.now() > vuaDoiRef.current.den) setCanhBao('');
 
                 const ghep = await ghepNen(cur.src, cur.nen, prep);
                 let ra = ghep;

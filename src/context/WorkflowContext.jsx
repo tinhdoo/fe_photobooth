@@ -20,7 +20,10 @@ let guiPhanDaTai = null; // gửi phần đã tải được khi phải tải l�
 export const setPendingMediaUpload = (promise, guiSom = null) => { pendingMediaUpload = promise; guiPhanDaTai = guiSom; };
 // Thêm một việc nền nữa (vd ghi doanh thu IN THÊM ở màn Kết quả) mà KHÔNG bỏ việc đang chờ của Edit.
 export const themViecNen = (promise) => {
-    pendingMediaUpload = pendingMediaUpload ? Promise.allSettled([pendingMediaUpload, promise]) : promise;
+    // Vẫn trả kết quả của việc đang chờ (false = ảnh lẻ chưa gắn vào album) để resetSession biết mà gửi lại lần cuối.
+    pendingMediaUpload = pendingMediaUpload
+        ? Promise.allSettled([pendingMediaUpload, promise]).then(([goc]) => goc.status === 'fulfilled' && goc.value)
+        : promise;
 };
 
 // Canon middleware chạy ngay trên máy booth (cùng máy với trình duyệt kiosk).
@@ -393,8 +396,12 @@ export const WorkflowProvider = ({ children }) => {
     const [modeOfSession, setModeOfSession] = useState(khoiPhuc ? false : null);
     const isEventMode = cheDoLuot(currentStep, modeOfSession, configuredEventMode);
     useEffect(() => {
-        if (currentStep <= 1) setModeOfSession(null);
-        else setModeOfSession(old => old ?? configuredEventMode);
+        if (currentStep <= 1) {
+            setModeOfSession(null);
+            // Về Welcome bằng nút Quay lại thì trang không tải lại: bỏ giá đã chốt + chế độ ảnh thẻ của khách trước, kẻo khách sau
+            // bị tính giá cũ (luồng ảnh thẻ không qua màn Bố cục nên không chốt lại giá).
+            setSessionData(p => (p.giaLuot || p.captureMode !== 'normal' ? { ...p, giaLuot: null, captureMode: 'normal' } : p));
+        } else setModeOfSession(old => old ?? configuredEventMode);
     }, [currentStep, configuredEventMode]);
     // Ảnh thẻ bật RIÊNG từng máy (admin bật ở trang Thiết bị trên cloud; api/devices device_features). Máy tắt thì
     // bỏ luôn màn Chọn chế độ (1.5): Welcome đi thẳng sang Bố cục. Giữ giá trị cloud xác nhận lần gần nhất để mất mạng

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { RefreshCw, UserPlus, User, Lock, ShieldCheck, KeyRound, CheckCircle, XCircle, Ban, Check, Pencil, Trash2, AlertTriangle } from 'lucide-react';
-import { authHeader } from '../../utils/auth';
+import { authHeader, saveToken } from '../../utils/auth';
 import { errorMessage } from '../../utils/errorMessage';
 import MenuChon from '../common/MenuChon';
 
@@ -77,7 +77,8 @@ const StaffManager = () => {
             return;
         }
         try {
-            await axios.post('/api/codes', { action: 'staff-reset', id: resetFor.id, password: resetPwd }, { headers: authHeader() });
+            const { data } = await axios.post('/api/codes', { action: 'staff-reset', id: resetFor.id, password: resetPwd }, { headers: authHeader() });
+            if (data?.token) saveToken(data.token); // đổi mật khẩu của chính mình: phiên cũ hết hiệu lực
             setResetFor(null);
             setResetPwd('');
             notify('Đã đổi mật khẩu.');

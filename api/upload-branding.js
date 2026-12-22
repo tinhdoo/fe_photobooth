@@ -76,8 +76,8 @@ async function readConfig(supabase, bucket) {
 
 async function ghiHinhNen(supabase, bucket, key, url, revision) {
     const tron = (hienTai) => ({ ...hienTai, [key]: url, branding_revision: revision, updated_at: new Date().toISOString() });
-    const config = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket))
-        || tron(await readConfig(supabase, bucket)); // chưa có bảng app_configs: chỉ còn bản trong storage
+    const daLuu = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket));
+    const config = daLuu || tron(await readConfig(supabase, bucket)); // chưa có bảng app_configs: chỉ còn bản trong storage
     const { error } = await supabase.storage
         .from(bucket)
         .upload('config/app.json', Buffer.from(JSON.stringify(config, null, 2), 'utf8'), {
@@ -85,7 +85,9 @@ async function ghiHinhNen(supabase, bucket, key, url, revision) {
             upsert: true,
         });
 
-    if (error) throw error;
+    // Database đã lưu thì bản sao trong storage hỏng không phải là lưu lỗi.
+    if (error && !daLuu) throw error;
+    if (error) console.warn('Branding config storage backup failed:', error.message || error);
 }
 
 function cleanKey(value) {

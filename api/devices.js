@@ -1,6 +1,7 @@
 import { getSupabaseAdmin, handleOptions, json } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
 import { suaDongCauHinh } from '../lib/cauHinh.js';
+import { docHet } from '../lib/docHet.js';
 
 // Tính năng bật RIÊNG từng máy (máy có máy không), lưu ở app_configs key='device_features' (JSON, không đổi
 // schema) dạng { [device_id]: { id_photo: true } }. Nhịp tim trả về cho booth; admin bật/tắt ở trang Thiết bị.
@@ -40,14 +41,14 @@ function tomTatSo(ds) {
 
 async function tongHopDoMuot(supabase, ngayRaw) {
     const ngay = Math.min(30, Math.max(1, parseInt(ngayRaw, 10) || 7));
-    const { data, error } = await supabase
+    const tu = new Date(Date.now() - ngay * 86400000).toISOString();
+    const data = await docHet((dau, cuoi) => supabase
         .from('photo_sessions')
         .select('created_at, may:meta_data->>device_id, dm:meta_data->do_muot')
-        .gte('created_at', new Date(Date.now() - ngay * 86400000).toISOString())
+        .gte('created_at', tu)
         .not('meta_data->do_muot', 'is', null)
         .order('created_at', { ascending: false })
-        .limit(5000);
-    if (error) throw error;
+        .range(dau, cuoi));
 
     const rong = () => new Array(ROI_TRE.length + 1).fill(0);
     const may = {};
@@ -219,26 +220,20 @@ export default async function handler(req, res) {
                     const host = String(machine.hostname).trim().slice(0, 80);
                     const installDir = String(machine.install_dir || '').slice(0, 260);
                     const version = String(machine.version || '').slice(0, 40);
-                    const { data: mRow } = await supabase
-                        .from('app_configs').select('config').eq('key', 'booth_machines').maybeSingle();
-                    const all = (mRow?.config && typeof mRow.config === 'object' && !Array.isArray(mRow.config))
-                        ? mRow.config : {};
-                    const perDevice = (all[deviceId] && typeof all[deviceId] === 'object') ? all[deviceId] : {};
-                    const prev = perDevice[host] || null;
-                    const stale = !prev || (Date.now() - new Date(prev.last_seen || 0).getTime()) > 10 * 60 * 1000;
-                    if (!prev || prev.install_dir !== installDir || prev.version !== version || stale) {
-                        perDevice[host] = {
-                            install_dir: installDir,
-                            version,
-                            first_seen: prev?.first_seen || now,
-                            last_seen: now,
+                    // Một dòng chung cho mọi máy: đọc hỏng thì thôi (nhịp sau ghi), không ghi đè danh sách của máy khác.
+                    await suaDongCauHinh(supabase, 'booth_machines', (all) => {
+                        const cuaMay = (all[deviceId] && typeof all[deviceId] === 'object') ? all[deviceId] : {};
+                        const prev = cuaMay[host] || null;
+                        const stale = !prev || (Date.now() - new Date(prev.last_seen || 0).getTime()) > 10 * 60 * 1000;
+                        if (!stale && prev.install_dir === installDir && prev.version === version) return null;
+                        return {
+                            ...all,
+                            [deviceId]: {
+                                ...cuaMay,
+                                [host]: { install_dir: installDir, version, first_seen: prev?.first_seen || now, last_seen: now },
+                            },
                         };
-                        all[deviceId] = perDevice;
-                        await supabase.from('app_configs').upsert(
-                            { key: 'booth_machines', config: all, updated_at: now },
-                            { onConflict: 'key' }
-                        );
-                    }
+                    });
                 } catch (mErr) {
                     console.warn('booth_machines update failed:', mErr?.message || mErr);
                 }
@@ -270,12 +265,12 @@ export default async function handler(req, res) {
             // thì tên vừa đổi ở dashboard sẽ bị kéo về "Máy Chụp 1" sau ≤60s. Dashboard (PUT) là nguồn
             // đặt tên duy nhất có thẩm quyền.
             if (name) {
-                const { data: existing } = await supabase
+                const { data: existing, error: tenLoi } = await supabase
                     .from('devices')
                     .select('name')
                     .eq('device_id', deviceId)
                     .maybeSingle();
-                if (!existing || !existing.name) payload.name = name;
+                if (!tenLoi && !existing?.name) payload.name = name; // đọc hỏng không phải là chưa có tên
             }
 
             const { data, error } = await supabase

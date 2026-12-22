@@ -1,6 +1,7 @@
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
 import { requireActiveAdmin, verifyAccountPassword } from '../lib/auth.js';
 import { suaCauHinhApp } from '../lib/cauHinh.js';
+import { collectSessionR2Keys, removeR2Keys } from './sessions.js';
 
 function isMissingTable(error) {
     return /Could not find the table|does not exist/i.test(error?.message || '');
@@ -195,24 +196,13 @@ async function wipeStoragePrefix(supabase, bucket, prefix, maxPasses = 25) {
     return removed;
 }
 
-// Xóa toàn bộ bản ghi 1 bảng theo từng trang (delete .in('id', ...)) — không phụ thuộc
-// kiểu id (uuid/bigint). Bỏ qua nếu bảng không tồn tại.
-async function deleteAllRows(supabase, table, maxPages = 100) {
-    let total = 0;
-    for (let page = 0; page < maxPages; page += 1) {
-        const { data, error } = await supabase.from(table).select('id').limit(1000);
-        if (error && isMissingTable(error)) return total;
-        if (error) throw error;
-
-        const ids = (data || []).map((row) => row.id).filter((id) => id !== null && id !== undefined);
-        if (ids.length === 0) break;
-
-        const { error: deleteError } = await supabase.from(table).delete().in('id', ids);
-        if (deleteError) throw deleteError;
-        total += ids.length;
-        if (ids.length < 1000) break;
-    }
-    return total;
+// Xóa toàn bộ bản ghi 1 bảng trong một lệnh. Không liệt kê id lên URL: vài trăm uuid là quá giới hạn độ dài, lệnh hỏng giữa
+// chừng (đã xoá mã thanh toán mà lượt chụp còn nguyên). Bỏ qua nếu bảng không tồn tại.
+async function deleteAllRows(supabase, table) {
+    const { count, error } = await supabase.from(table).delete({ count: 'exact' }).not('id', 'is', null);
+    if (error && isMissingTable(error)) return 0;
+    if (error) throw error;
+    return count || 0;
 }
 
 // Hard reset: xóa THẬT mọi dữ liệu liên quan doanh thu khỏi database + storage.
@@ -221,10 +211,22 @@ async function deleteAllRows(supabase, table, maxPages = 100) {
 async function hardResetRevenueData(supabase) {
     const bucket = await resolveBucket(supabase);
 
-    const deletedCodes = await deleteAllRows(supabase, 'payment_codes');
+    // Ảnh khách nằm trên R2, chỉ tìm được qua các dòng sắp xoá -> xoá ảnh TRƯỚC. Lượt 'expired' đã dọn ảnh rồi.
+    const conAnh = await fetchAllPaged((from, to) => supabase
+        .from('photo_sessions')
+        .select('id, composite_public_id, photos, meta_data')
+        .neq('status', 'expired')
+        .order('id', { ascending: true })
+        .range(from, to));
+    const khoa = [...new Set(conAnh.flatMap(collectSessionR2Keys))];
+    const { hong } = await removeR2Keys(khoa);
+    if (hong.size) throw new Error(`Còn ${hong.size} ảnh chưa xoá được nên chưa xoá doanh thu. Hãy thử lại.`);
+
+    // Mã thanh toán xoá sau cùng: có lỗi giữa chừng thì mã chưa bán vẫn còn.
     const deletedSessions = await deleteAllRows(supabase, 'photo_sessions');
     const deletedPayments = await deleteAllRows(supabase, 'payments');
     const deletedMobileUploads = await deleteAllRows(supabase, 'mobile_uploads');
+    const deletedCodes = await deleteAllRows(supabase, 'payment_codes');
 
     let deletedStorageObjects = 0;
     for (const prefix of ['booth', 'cloud', 'mobile', 'sessions']) {
@@ -388,12 +390,12 @@ export async function listPaymentTransactions(supabase, startDate = '', endDate 
     // txDate payment = paid_at || created_at. Lọc created_at (luôn có) với đệm 1 ngày cận dưới ->
     // giảm mạnh số dòng phải nạp mà KHÔNG sót doanh thu (inRange chốt lại chính xác sau).
     const startBuf = bufferBefore(startDate);
-    const rows = await fetchAllPaged((from, to) => {
+    const doc = (chuyenThieu) => fetchAllPaged((from, to) => {
         let q = supabase
             .from('payments')
             // Không select('*'): raw_payload còn giữ cả nội dung chuyển khoản SePay, ở đây chỉ cần device_id.
-            .select('id, session_id, code, amount, status, paid_at, created_at, received:raw_payload->transfer->transferAmount, device_id:raw_payload->device_id')
-            .eq('status', 'paid');
+            .select('id, session_id, code, amount, status, paid_at, created_at, received:raw_payload->transfer->transferAmount, transfers:raw_payload->transfers, device_id:raw_payload->device_id');
+        q = chuyenThieu ? q.neq('status', 'paid').not('raw_payload->transfers', 'is', null) : q.eq('status', 'paid');
         if (startBuf) q = q.gte('created_at', startBuf);
         if (endDate) q = q.lte('created_at', endDate);
         return q
@@ -401,8 +403,32 @@ export async function listPaymentTransactions(supabase, startDate = '', endDate 
             .order('id', { ascending: false }) // tiebreaker -> total order, tránh trùng/sót ở ranh giới trang
             .range(from, to);
     });
+    // Đơn chưa đủ tiền nhưng ngân hàng ĐÃ nhận một phần: khách chuyển thiếu rồi bỏ đi thì khoản này trước đây không hiện ở đâu.
+    // Lượt chụp có dùng đơn này (phần thiếu trả bằng tiền mặt / mã) thì mergeTransactions ghép vào lượt, không tính riêng.
+    const [rows, thieu] = await Promise.all([doc(false), doc(true)]);
+    const donThieu = thieu.map((payment) => {
+        const daNhan = (Array.isArray(payment.transfers) ? payment.transfers : []).reduce((n, t) => n + toNumber(t?.transferAmount), 0);
+        return {
+            id: payment.session_id || payment.id,
+            code: payment.code,
+            value: daNhan,
+            qr_paid: daNhan,
+            tien_thua: 0,
+            status: payment.status,
+            used_at: payment.created_at,
+            created_at: payment.created_at,
+            payment_method: 'qr',
+            payment_code: null,
+            sepay_order_code: payment.code,
+            method_label: 'Chuyển khoản thiếu',
+            detail_label: `${payment.code} • đơn ${toNumber(payment.amount).toLocaleString('vi-VN')}đ`,
+            source: 'payment',
+            chuyen_thieu: true,
+            device_id: payment.device_id || null,
+        };
+    }).filter((tx) => tx.value > 0);
 
-    return rows.map((payment) => {
+    return [...donThieu, ...rows.map((payment) => {
         return {
             id: payment.session_id || payment.id,
             code: payment.code,
@@ -420,7 +446,7 @@ export async function listPaymentTransactions(supabase, startDate = '', endDate 
             source: 'payment',
             device_id: payment.device_id || null,
         };
-    });
+    })];
 }
 
 // Mốc xoá doanh thu + booth bị ẩn trong MỘT lần đọc, chỉ 2 khoá (config 'app' còn chứa báo cáo booth...).
@@ -504,7 +530,7 @@ export function mergeTransactions(payments, dbSessions, storageSessions) {
                 ...sessionTx,
                 tien_thua: Math.max(0, extra, toNumber(sessionTx.tien_thua)),
                 sepay_order_code: sepayCode,
-                status: payment.status || sessionTx.status, // phản ánh đã thanh toán
+                status: (!payment.chuyen_thieu && payment.status) || sessionTx.status, // phản ánh đã thanh toán
                 detail_label: detailLabel(sessionTx.payment_method, sessionTx.payment_code, sepayCode),
             });
             return;

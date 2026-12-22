@@ -122,13 +122,15 @@ function thumbPrefix(layout, name) {
 // Dòng riêng (không nhét vào 'app') để trang Cài đặt lưu cấu hình không ghi đè mất thứ tự, và ngược lại.
 const KHOA_THU_TU = 'frame_order';
 
-async function docThuTu(supabase) {
+async function docThuTu(supabase, batBuoc) {
     const { data, error } = await supabase
         .from('app_configs')
         .select('config')
         .eq('key', KHOA_THU_TU)
         .maybeSingle();
-    if (error) return {}; // chỉ để HIỆN danh sách: đọc hỏng thì hiện theo thứ tự mặc định (lưu thứ tự không dùng hàm này)
+    // Booth: đọc hỏng thì dùng thứ tự mặc định. Trang quản lý: báo lỗi, vì admin bấm Lưu là thứ tự mặc định đè mất thứ tự đã xếp.
+    if (error && batBuoc && !/Could not find the table|does not exist/i.test(error.message || '')) throw error;
+    if (error) return {};
     return data?.config && typeof data.config === 'object' ? data.config : {};
 }
 
@@ -161,7 +163,7 @@ async function listFrames(req, res, supabase, bucket) {
     const layout = cleanLayout(req.query.layout);
     if (!layout) return json(res, 400, { error: 'Missing layout' });
 
-    const [files, thuTu] = await Promise.all([lietKeHet(supabase, bucket, `frames/${layout}`), docThuTu(supabase)]);
+    const [files, thuTu] = await Promise.all([lietKeHet(supabase, bucket, `frames/${layout}`), docThuTu(supabase, Boolean(req.query.tat_ca))]);
 
     const coCauHinh = new Set(files.map((item) => item.name || '').filter((name) => name.endsWith(DUOI_CAU_HINH))
         .map((name) => name.slice(0, -DUOI_CAU_HINH.length)));
@@ -394,19 +396,16 @@ async function uploadOverlay(req, res, supabase, bucket, layout, name) {
 }
 
 async function deleteFrame(req, res, supabase, bucket, layout, name) {
-    // Liệt kê cả icon lẫn thumbnail đi kèm frame để xoá sạch.
-    const { data } = await supabase.storage
-        .from(bucket)
-        .list(`frames/${layout}`, { limit: 1000 });
-
-    const paths = [framePath(layout, name), configPath(layout, name)];
-    if (Array.isArray(data)) {
-        data.forEach((item) => {
-            const itemName = item.name || '';
-            if (itemName.startsWith(`${name}.icon.`) || itemName.startsWith(`${name}.thumb.`)) {
-                paths.push(framePath(layout, itemName));
-            }
-        });
+    const files = (await lietKeHet(supabase, bucket, `frames/${layout}`)).map((item) => item.name || '');
+    // Khung đưa thẳng lên storage còn tên gốc (có dấu, ngoặc...); ô ảnh, icon, ảnh nhỏ của nó lưu theo tên đã làm sạch. Xoá đúng
+    // tên gốc: trước đây chỉ xoá tên đã làm sạch nên báo "đã xoá" mà khung vẫn còn.
+    const goc = String(req.query.name || '').split(/[\\/]/).pop();
+    const ten = files.includes(goc) ? goc : name;
+    const paths = [framePath(layout, ten)];
+    // Có khung khác mang đúng tên đã làm sạch -> file đi kèm là của khung đó, giữ lại.
+    if (ten === name || !files.includes(name)) {
+        paths.push(configPath(layout, name));
+        files.filter((f) => f.startsWith(`${name}.icon.`) || f.startsWith(`${name}.thumb.`)).forEach((f) => paths.push(framePath(layout, f)));
     }
 
     const { error } = await supabase.storage.from(bucket).remove(paths);

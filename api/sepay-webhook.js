@@ -31,10 +31,13 @@ function getAuthToken(req) {
         .trim();
 }
 
-function extractTransferCode(payload) {
+// Mọi chuỗi giống mã đơn trong giao dịch, theo thứ tự ưu tiên. Không dừng ở chuỗi đầu: nội dung có tên quán
+// ("TOMATOPHOTOBOOTH TOMA12345678") hay ngân hàng nối thêm số vào sau mã thì chuỗi đầu không phải mã đơn.
+function extractTransferCodes(payload) {
     const prefix = process.env.SEPAY_PAYMENT_PREFIX || 'TOMA';
     const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const codePattern = new RegExp(`${escapedPrefix}(?:\\d{6,12}|[A-Z0-9]{7})`, 'i');
+    const codePattern = new RegExp(`(?=(${escapedPrefix}(?:\\d{6,12}|[A-Z0-9]{7})))`, 'gi');
+    const maDon8So = new RegExp(`^${escapedPrefix}\\d{8}`, 'i');
     const candidates = [
         payload?.code,
         payload?.payment_code,
@@ -48,12 +51,16 @@ function extractTransferCode(payload) {
         JSON.stringify(payload),
     ].filter(Boolean).map(String);
 
+    const codes = new Set();
     for (const value of candidates) {
-        const match = value.match(codePattern);
-        if (match) return match[0].toUpperCase();
+        for (const [, ma] of value.matchAll(codePattern)) {
+            codes.add(ma.toUpperCase());
+            const ngan = ma.match(maDon8So); // mã đơn hiện nay = tiền tố + 8 số (api/sepay-orders.js)
+            if (ngan) codes.add(ngan[0].toUpperCase());
+        }
     }
 
-    return null;
+    return [...codes].slice(0, 20);
 }
 
 function toAmount(value) {
@@ -171,8 +178,8 @@ export default async function handler(req, res) {
             return json(res, 200, { success: true, message: 'Ignored non-incoming transfer' });
         }
 
-        const code = extractTransferCode(payload);
-        if (!code) {
+        const codes = extractTransferCodes(payload);
+        if (!codes.length) {
             return json(res, 200, { success: true, message: 'No payment code found' });
         }
 
@@ -180,12 +187,19 @@ export default async function handler(req, res) {
         // Trước 2026-10-06 thiếu số tiền thì bỏ qua bước so số tiền -> {"content":"TOMA<mã>"} là đủ.
         const transferAmount = extractAmount(payload);
         if (!Number.isFinite(transferAmount) || transferAmount <= 0) {
-            console.warn(`Sepay webhook: ${code} khong co so tien chuyen -> bo qua`);
-            return json(res, 200, { success: true, message: 'Missing transfer amount', code });
+            console.warn(`Sepay webhook: ${codes[0]} khong co so tien chuyen -> bo qua`);
+            return json(res, 200, { success: true, message: 'Missing transfer amount', code: codes[0] });
         }
 
         const transfer = pickTransfer(payload, transferAmount);
-        const kq = await ghiGiaoDich(getSupabaseAdmin(), code, transfer, payload);
+        const supabase = getSupabaseAdmin();
+        let code = codes[0];
+        if (codes.length > 1) {
+            const { data: don, error: donLoi } = await supabase.from('payments').select('code').in('code', codes);
+            if (donLoi) throw donLoi; // 500 -> SePay gửi lại
+            code = codes.find((c) => (don || []).some((d) => d.code === c)) || code;
+        }
+        const kq = await ghiGiaoDich(supabase, code, transfer, payload);
         return json(res, 200, { success: true, message: kq, code });
     } catch (error) {
         console.error('Sepay webhook failed:', error);

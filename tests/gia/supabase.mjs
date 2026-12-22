@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto';
 
 export const bang = {};                 // tên bảng -> [dòng]
 export const kho = new Map();           // 'bucket/đường dẫn' -> { buf, luc }
-export const KHOA_DUY_NHAT = { app_configs: ['key'], payments: ['code'], payment_codes: ['code'], photo_sessions: ['uuid'], rate_limits: ['key'], loyalty_cards: ['phone'] };
-export const tuyChinh = { tre: 0, loiKho: null, loiBang: null };
+export const KHOA_DUY_NHAT = { app_configs: ['key'], payments: ['code'], payment_codes: ['code'], photo_sessions: ['uuid'], rate_limits: ['key'], loyalty_cards: ['phone'], devices: ['device_id'] };
+export const tuyChinh = { tre: 0, loiKho: null, loiBang: null, matPhanHoi: null }; // matPhanHoi: ghi xong rồi mới báo lỗi
 
 const layCot = (dong, cot) => {
     const phan = cot.split(/(->>|->)/);
@@ -66,7 +66,8 @@ const docThan = (req) => new Promise((ok) => { const p = []; req.on('data', (c) 
 const may = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     const than = await docThan(req);
-    const tra = (s, b) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(b === undefined ? '' : JSON.stringify(b)); };
+    let matPhanHoi = false;
+    const tra = (s, b) => { if (matPhanHoi) { s = 500; b = { message: 'connection reset' }; } res.writeHead(s, { 'content-type': 'application/json' }); res.end(b === undefined ? '' : JSON.stringify(b)); };
     if (tuyChinh.tre) await new Promise((ok) => setTimeout(ok, Math.random() * tuyChinh.tre));
     try {
         const r = /^\/rest\/v1\/(\w+)/.exec(u.pathname);
@@ -74,6 +75,7 @@ const may = http.createServer(async (req, res) => {
             const ten = r[1];
             const loiBang = tuyChinh.loiBang?.(ten, req.method);
             if (loiBang) return tra(500, typeof loiBang === 'object' ? loiBang : { message: 'connection reset', code: 'X' });
+            matPhanHoi = Boolean(tuyChinh.matPhanHoi?.(ten, req.method));
             const ds = (bang[ten] ||= []);
             const mot = String(req.headers.accept || '').includes('vnd.pgrst.object');
             const traDong = String(req.headers.prefer || '').includes('return=representation');
@@ -110,7 +112,7 @@ const may = http.createServer(async (req, res) => {
             }
             const dinh = ds.filter((d) => loc(d, u.searchParams));
             if (req.method === 'PATCH') { dinh.forEach((d) => Object.assign(d, structuredClone(b))); return traDong ? gui(dinh) : tra(204); }
-            if (req.method === 'DELETE') { bang[ten] = ds.filter((d) => !dinh.includes(d)); return traDong ? gui(dinh) : tra(204); }
+            if (req.method === 'DELETE') { bang[ten] = ds.filter((d) => !dinh.includes(d)); res.setHeader('content-range', `*/${dinh.length}`); return traDong ? gui(dinh) : tra(204); }
         }
         const p = decodeURIComponent(u.pathname);
         if (p === '/storage/v1/bucket') return tra(200, [{ id: 'tomato', name: 'tomato', public: true }]);
@@ -152,7 +154,7 @@ process.env.CRON_SECRET = 'cron-test';
 export function lamMoi() {
     Object.keys(bang).forEach((k) => { delete bang[k]; });
     kho.clear();
-    Object.assign(tuyChinh, { tre: 0, loiKho: null, loiBang: null });
+    Object.assign(tuyChinh, { tre: 0, loiKho: null, loiBang: null, matPhanHoi: null });
 }
 
 /** Gọi handler Vercel với req/res tối thiểu. Trả { status, body }. */

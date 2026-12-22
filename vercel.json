@@ -5,7 +5,8 @@
   "regions": ["sin1"],
   "functions": {
     "api/sessions.js": { "maxDuration": 60 },
-    "api/codes.js": { "maxDuration": 60 }
+    "api/codes.js": { "maxDuration": 60 },
+    "api/revenue.js": { "maxDuration": 60 }
   },
   "crons": [
     {
