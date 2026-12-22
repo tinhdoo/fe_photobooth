@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { formidable } from 'formidable';
 import { getSupabaseAdmin, handleOptions, json } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
-import { suaCauHinhApp } from '../lib/cauHinh.js';
+import { suaCauHinhApp, suaDongCauHinh } from '../lib/cauHinh.js';
 
 export const config = {
     api: {
@@ -128,7 +128,7 @@ async function docThuTu(supabase) {
         .select('config')
         .eq('key', KHOA_THU_TU)
         .maybeSingle();
-    if (error) return {}; // chưa có bảng/dòng -> như chưa sắp xếp
+    if (error) return {}; // chỉ để HIỆN danh sách: đọc hỏng thì hiện theo thứ tự mặc định (lưu thứ tự không dùng hàm này)
     return data?.config && typeof data.config === 'object' ? data.config : {};
 }
 
@@ -137,15 +137,8 @@ async function saveOrder(req, res, supabase, layout) {
     const body = await readJsonBody(req);
     const names = [...new Set((Array.isArray(body?.names) ? body.names : []).map(cleanFrameName).filter(Boolean))].slice(0, 1000);
 
-    const hienTai = await docThuTu(supabase);
-    const { error } = await supabase
-        .from('app_configs')
-        .upsert({
-            key: KHOA_THU_TU,
-            config: { ...hienTai, [layout]: names },
-            updated_at: new Date().toISOString(),
-        }, { onConflict: 'key' });
-    if (error) throw error;
+    // Đọc hỏng thì báo lỗi, không ghi (trước đây ghi đè là mất thứ tự của mọi bố cục khác).
+    if (!(await suaDongCauHinh(supabase, KHOA_THU_TU, (cu) => ({ ...cu, [layout]: names })))) throw new Error('Thiếu bảng app_configs');
     await bumpFrameRevision(supabase, layout); // booth đang mở tải lại danh sách theo thứ tự mới
     return json(res, 200, { success: true });
 }

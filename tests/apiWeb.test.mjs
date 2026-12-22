@@ -371,3 +371,37 @@ test('dọn ảnh R2: xoá hỏng thì lần sau xoá lại, xong mới đánh d
         assert.deepEqual(xoa, ['2.jpg', '1.jpg']);
     } finally { globalThis.fetch = that; console.error = cu; }
 });
+
+// ---------------------------------------------------------------- 22/12: cài đặt máy và thứ tự khung nằm chung một dòng
+const { default: devices } = await nap('api/devices.js');
+const dong = (key) => bang.app_configs.find((r) => r.key === key)?.config;
+const nhipTim = () => goi(devices, { body: { action: 'heartbeat', deviceId: 'may-1', name: 'Phòng 1' } });
+const doiMay = (id, them) => goi(devices, { method: 'PUT', body: { id, ...them }, headers: admin });
+const xepKhung = (layout, ten) => goi(frames, { query: { layout, resource: 'order' }, body: { names: [ten] }, headers: admin });
+
+test('đọc cài đặt máy bị lỗi: nhịp tim không tắt Ảnh thẻ, lưu thì báo lỗi chứ không xoá máy khác', async () => {
+    bang.devices = [{ id: 'd1', device_id: 'may-1', name: 'P1' }, { id: 'd2', device_id: 'may-2', name: 'P2' }];
+    bang.app_configs = [{ key: 'device_features', config: { 'may-1': { id_photo: true } }, updated_at: luc(-5) }];
+    assert.equal((await nhipTim()).body.id_photo, true);
+    tuyChinh.loiBang = (t, m) => t === 'app_configs' && m === 'GET';
+    const cu = [console.error, console.warn]; console.error = () => {}; console.warn = () => {};
+    try {
+        const nt = await nhipTim();
+        assert.deepEqual([nt.status, nt.body.id_photo, nt.body.remote_dt], [200, undefined, undefined]);
+        assert.equal((await doiMay('d2', { id_photo: true })).status, 500);
+        assert.equal((await xepKhung('strip_4', 'a.png')).status, 500);
+    } finally { [console.error, console.warn] = cu; }
+    assert.deepEqual(dong('device_features'), { 'may-1': { id_photo: true } });
+    assert.equal(dong('frame_order'), undefined);
+});
+
+test('sửa hai máy và hai bố cục cùng lúc: không mất của nhau', async () => {
+    for (let i = 0; i < 6; i += 1) {
+        lamMoi(); tuyChinh.tre = 12;
+        bang.devices = ['1', '2'].map((so) => ({ id: `d${so}`, device_id: `may-${so}`, name: so }));
+        const kq = await Promise.all([doiMay('d1', { id_photo: true }), doiMay('d2', { remote_dt: true }), xepKhung('strip_4', 'a.png'), xepKhung('grid_6', 'b.png')]);
+        assert.deepEqual(kq.map((k) => k.status), [200, 200, 200, 200]);
+        assert.deepEqual(dong('device_features'), { 'may-1': { id_photo: true }, 'may-2': { remote_dt: true } });
+        assert.deepEqual(dong('frame_order'), { strip_4: ['a.png'], grid_6: ['b.png'] });
+    }
+});

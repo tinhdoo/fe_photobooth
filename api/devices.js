@@ -1,13 +1,15 @@
 import { getSupabaseAdmin, handleOptions, json } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
+import { suaDongCauHinh } from '../lib/cauHinh.js';
 
 // Tính năng bật RIÊNG từng máy (máy có máy không), lưu ở app_configs key='device_features' (JSON, không đổi
 // schema) dạng { [device_id]: { id_photo: true } }. Nhịp tim trả về cho booth; admin bật/tắt ở trang Thiết bị.
 //   id_photo: hiện lựa chọn "Ảnh thẻ" ở màn chọn chế độ. Mặc định TẮT (máy không có thì bỏ luôn màn chọn chế độ).
 //   remote_dt: màn Chuẩn bị hiện QR để khách bấm chụp bằng điện thoại (src/remote/). Mặc định TẮT.
 async function readFeatures(supabase) {
-    const { data } = await supabase
+    const { data, error } = await supabase
         .from('app_configs').select('config').eq('key', 'device_features').maybeSingle();
+    if (error) throw error;
     return (data?.config && typeof data.config === 'object' && !Array.isArray(data.config)) ? data.config : {};
 }
 const idPhotoOf = (features, deviceId) => features?.[deviceId]?.id_photo === true;
@@ -283,12 +285,12 @@ export default async function handler(req, res) {
                 .single();
 
             if (error) throw error;
-            let features = {};
+            // Đọc hỏng -> không trả hai cờ này: booth giữ giá trị lần trước, kẻo Ảnh thẻ tự tắt.
+            let features = null;
             try { features = await readFeatures(supabase); } catch (fErr) { console.warn('device_features read failed:', fErr?.message || fErr); }
             return json(res, 200, {
                 ...data,
-                id_photo: idPhotoOf(features, deviceId),
-                remote_dt: remoteOf(features, deviceId),
+                ...(features ? { id_photo: idPhotoOf(features, deviceId), remote_dt: remoteOf(features, deviceId) } : {}),
                 mode: data.mode || 'payment',
                 name: data.name || `Máy ${deviceId.slice(-6).toUpperCase()}`,
             });
@@ -336,18 +338,16 @@ export default async function handler(req, res) {
 
             let features = null;
             if (typeof idPhoto === 'boolean' || typeof remoteDt === 'boolean') {
-                features = await readFeatures(supabase);
-                const cu = features[data.device_id] || {};
-                features[data.device_id] = {
-                    ...cu,
-                    ...(typeof idPhoto === 'boolean' ? { id_photo: idPhoto } : {}),
-                    ...(typeof remoteDt === 'boolean' ? { remote_dt: remoteDt } : {}),
-                };
-                const { error: fErr } = await supabase.from('app_configs').upsert(
-                    { key: 'device_features', config: features, updated_at: new Date().toISOString() },
-                    { onConflict: 'key' }
-                );
-                if (fErr) throw fErr;
+                // Một dòng chung cho mọi máy: đọc hỏng thì báo lỗi chứ không ghi đè, hai người sửa hai máy cùng lúc không mất của nhau.
+                features = await suaDongCauHinh(supabase, 'device_features', (tatCa) => ({
+                    ...tatCa,
+                    [data.device_id]: {
+                        ...tatCa[data.device_id],
+                        ...(typeof idPhoto === 'boolean' ? { id_photo: idPhoto } : {}),
+                        ...(typeof remoteDt === 'boolean' ? { remote_dt: remoteDt } : {}),
+                    },
+                }));
+                if (!features) throw new Error('Thiếu bảng app_configs');
             } else {
                 try { features = await readFeatures(supabase); } catch { features = {}; }
             }
