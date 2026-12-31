@@ -9,11 +9,15 @@ import { getDeviceId } from '../utils/deviceId';
 import { chotDoMuot, daGuiDoMuot } from '../utils/doMuot';
 import { catLuotCho, xoaLuotCho } from '../utils/khoDoanhThu';
 import { vuaGioiHan, thuLai } from '../utils/guiAnh';
+import { nenCanvas } from '../utils/nenCanvas';
 
 const coSo = () => CLOUD_API_URL || API_URL;
 
-const thanhBlob = (canvas, type = 'image/jpeg', q = 0.92) =>
-    new Promise((ok, loi) => canvas.toBlob((b) => (b ? ok(b) : loi(new Error('Không xuất được ảnh'))), type, q));
+const thanhBlob = async (canvas, type = 'image/jpeg', q = 0.92) => {
+    const { blob } = await nenCanvas(canvas, type, q);
+    if (!blob) throw new Error('Không xuất được ảnh');
+    return blob;
+};
 
 // Giống uploadFile của Edit.jsx: tối đa ~4,5 MB (giới hạn Vercel), 90 s đủ cho đường lên chậm.
 async function taiLen(blob, ten) {

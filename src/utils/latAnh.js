@@ -2,6 +2,8 @@
 // Trước 0.0.33 làm ở luồng giao diện: giải mã + vẽ ảnh Canon ~24 MP chặn màn hình vài trăm ms ngay lúc ảnh vừa
 // về (Độ mượt: "Chụp → hiện ảnh" 2,5-3 s, đơ ở bước Chụp). Giờ làm trong Web Worker; máy không có Worker /
 // OffscreenCanvas, hoặc worker lỗi / quá giờ, thì làm như cũ ở luồng giao diện.
+// Worker trả kèm các bản nhỏ của ảnh, cất vào banNho.js cho mọi màn sau dùng.
+import { CANH_IN, CANH_LUOI, CANH_O, CANH_XEM, coBanNho, nhoBanBlob } from './banNho.js';
 
 const QUALITY = 0.95;
 const WORKER_QUA_GIO_MS = 20000;
@@ -10,6 +12,7 @@ let worker = null;
 let hong = false; // worker không chạy được trên máy này -> thôi, dùng cách cũ tới lần tải lại trang
 let soViec = 0;
 const dangCho = new Map();
+const choBanIn = new Map(); // id việc -> url ảnh đã lật, chờ bản để in tới sau
 
 function layWorker() {
     if (hong) return null;
@@ -26,15 +29,21 @@ function layWorker() {
         return null;
     }
     worker.onmessage = ({ data }) => {
+        if (data.banIn) {
+            const goc = choBanIn.get(data.id);
+            choBanIn.delete(data.id);
+            if (coBanNho(goc)) nhoBanBlob(goc, [{ canh: CANH_IN, blob: data.banIn }]); // không còn = khách đã chụp lại
+            return;
+        }
         const viec = dangCho.get(data.id);
         if (!viec) return;
         dangCho.delete(data.id);
         clearTimeout(viec.hen);
         if (data.blob) {
-            viec.resolve({
-                url: URL.createObjectURL(data.blob),
-                xem: Object.fromEntries((data.xem || []).map((x) => [x.canh, URL.createObjectURL(x.blob)])),
-            });
+            const url = URL.createObjectURL(data.blob);
+            nhoBanBlob(url, data.xem);
+            choBanIn.set(data.id, url);
+            viec.resolve(url);
         }
         else viec.reject(new Error(data.loi || 'Worker lật ảnh lỗi'));
     };
@@ -50,7 +59,7 @@ function layWorker() {
     return worker;
 }
 
-function latTrongWorker(url, xem) {
+function latTrongWorker(url) {
     const w = layWorker();
     if (!w) return Promise.reject(new Error('Không có worker'));
     return new Promise((resolve, reject) => {
@@ -62,12 +71,12 @@ function latTrongWorker(url, xem) {
         }, WORKER_QUA_GIO_MS);
         dangCho.set(id, { resolve, reject, hen });
         // URL tương đối phải đổi sang tuyệt đối: trong worker nó tính theo địa chỉ file worker.
-        w.postMessage({ id, url: new URL(url, window.location.href).href, quality: QUALITY, xem });
+        w.postMessage({ id, url: new URL(url, window.location.href).href, quality: QUALITY, xem: [CANH_XEM, CANH_LUOI, CANH_O], banIn: CANH_IN });
     });
 }
 
 /** Cách cũ: lật bằng canvas ở luồng giao diện. */
-export function latTrenGiaoDien(imageUrl) {
+function latTrenGiaoDien(imageUrl) {
     return new Promise((resolve, reject) => {
         const img = new Image();
         img.crossOrigin = 'anonymous';
@@ -93,18 +102,13 @@ export function latTrenGiaoDien(imageUrl) {
     });
 }
 
-/** Lật gương ảnh -> { url: objectURL JPEG cỡ gốc, xem: { [cạnh dài]: objectURL bản nhỏ } }. Bản nhỏ chỉ có khi lật
- *  trong worker (cách cũ thì xem = {}, bên gọi tự dùng ảnh gốc). Lỗi thì ném ra (bên gọi giữ ảnh gốc như trước). */
-export async function latGuongAnhKemXem(imageUrl, xem = []) {
+/** Lật gương ảnh -> objectURL JPEG cỡ gốc; các bản nhỏ lấy bằng banNho(url, cạnh). Cách cũ (không worker) thì không có bản nhỏ,
+ *  banNho() trả chính ảnh gốc. Lỗi thì ném ra (bên gọi giữ ảnh gốc như trước). */
+export async function latGuongAnh(imageUrl) {
     try {
-        return await latTrongWorker(imageUrl, xem);
+        return await latTrongWorker(imageUrl);
     } catch (e) {
         if (!hong) console.warn('[latAnh] Lật trong worker lỗi, làm lại ở luồng giao diện:', e?.message || e);
-        return { url: await latTrenGiaoDien(imageUrl), xem: {} };
+        return latTrenGiaoDien(imageUrl);
     }
-}
-
-/** Lật gương ảnh -> objectURL JPEG cỡ gốc. */
-export async function latGuongAnh(imageUrl) {
-    return (await latGuongAnhKemXem(imageUrl)).url;
 }

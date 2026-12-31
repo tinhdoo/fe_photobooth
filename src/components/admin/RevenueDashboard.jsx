@@ -151,7 +151,7 @@ const RevenueDashboard = () => {
     };
 
     // Ẩn 1 booth khỏi bảng doanh thu (chỉ admin đã đăng nhập — server kiểm). Không xóa dữ liệu — chỉ
-    // lọc khỏi thống kê; có thể khôi phục bằng cách bỏ device_id khỏi hidden_booths trên cloud.
+    // lọc khỏi thống kê; hiện lại bằng nút ở dòng "Đang ẩn".
     const hideBooth = (deviceId) => {
         setHideTarget(deviceId);
         setHideError('');
@@ -169,6 +169,19 @@ const RevenueDashboard = () => {
             setHideError(e?.response?.data?.error || 'Ẩn booth thất bại.');
         } finally {
             setHideLoading(false);
+        }
+    };
+
+    const [dangHien, setDangHien] = useState('');
+    const hienLaiBooth = async (deviceId) => {
+        setDangHien(deviceId);
+        try {
+            await axios.post(apiPath('/api/revenue'), { action: 'unhide_booth', device_id: deviceId }, { headers: authHeader() });
+            await fetchRevenue();
+        } catch (e) {
+            setErrorMsg(e?.response?.data?.error || 'Chưa hiện lại được booth, thử lại.');
+        } finally {
+            setDangHien('');
         }
     };
 
@@ -282,6 +295,7 @@ const RevenueDashboard = () => {
                 transactions: Array.isArray(data.transactions) ? data.transactions : [],
                 chartData: Array.isArray(data.chartData) ? data.chartData : [],
                 paymentBreakdown: data.paymentBreakdown && typeof data.paymentBreakdown === 'object' ? data.paymentBreakdown : {},
+                hiddenBooths: Array.isArray(data.hiddenBooths) ? data.hiddenBooths : [],
             };
             setStats(moi);
             const luc = Date.now();
@@ -872,7 +886,7 @@ const RevenueDashboard = () => {
                                                 <p className="text-lg font-black text-[#e63946]">{formatCurrency(b.total)}</p>
                                                 <button
                                                     onClick={() => hideBooth(b.device_id)}
-                                                    title="Ẩn booth khỏi bảng (cần mật khẩu)"
+                                                    title="Ẩn booth khỏi doanh thu"
                                                     className="rounded-md border border-red-100 bg-red-50 p-1.5 text-red-500 transition-colors hover:bg-red-500 hover:text-white"
                                                 >
                                                     <Trash2 size={14} />
@@ -919,6 +933,25 @@ const RevenueDashboard = () => {
                             </div>
                         ) : (
                             <div className="p-8 text-center text-sm text-gray-400">Chưa có doanh thu theo booth.</div>
+                        )}
+
+                        {(stats.hiddenBooths || []).length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 border-t border-gray-100 px-4 py-3 text-xs sm:px-6">
+                                <span className="font-bold text-gray-400">Đang ẩn</span>
+                                {stats.hiddenBooths.map((id) => (
+                                    <span key={id} className="flex items-center gap-2 rounded-lg bg-gray-50 py-1 pl-2.5 pr-1 font-bold text-gray-600">
+                                        {boothName(id)}
+                                        <button
+                                            type="button"
+                                            onClick={() => hienLaiBooth(id)}
+                                            disabled={!!dangHien}
+                                            className="rounded-md bg-white px-2 py-1 text-[#987351] shadow-sm hover:bg-[#987351] hover:text-white disabled:opacity-50"
+                                        >
+                                            {dangHien === id ? 'Đang hiện…' : 'Hiện lại'}
+                                        </button>
+                                    </span>
+                                ))}
+                            </div>
                         )}
                     </div>
                 </div>
@@ -1135,13 +1168,13 @@ const RevenueDashboard = () => {
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
                     <div className="bg-white rounded-3xl p-7 w-[380px] shadow-2xl animate-fadeIn">
                         <h3 className="text-xl font-black text-[#1a1a2e] mb-2">
-                            Ẩn booth khỏi bảng doanh thu
+                            Ẩn booth khỏi doanh thu
                         </h3>
 
                         <p className="text-gray-500 text-sm mb-5">
-                            Ẩn booth <span className="font-bold text-[#1a1a2e]">"{boothName(hideTarget)}"</span> khỏi bảng doanh thu.
+                            Ẩn booth <span className="font-bold text-[#1a1a2e]">"{boothName(hideTarget)}"</span> khỏi doanh thu. Tiền của booth này cũng không còn tính vào tổng.
                             <br />
-                            <span className="text-gray-400">Dữ liệu vẫn được giữ trên cloud, có thể khôi phục.</span>
+                            <span className="text-gray-400">Dữ liệu vẫn được giữ, hiện lại được bất cứ lúc nào.</span>
                         </p>
 
                         {hideError && (

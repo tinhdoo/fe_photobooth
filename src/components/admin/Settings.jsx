@@ -74,6 +74,8 @@ const Settings = ({ forceLocalAdmin = false }) => {
     const [daTai, setDaTai] = useState(false);
     const [taiLoi, setTaiLoi] = useState(false);
     const [message, setMessage] = useState(null);
+    const [pinMoi, setPinMoi] = useState('');
+    const [dangLuuPin, setDangLuuPin] = useState(false);
     const [hardware, setHardware] = useState(null);
     const [hardwareLoading, setHardwareLoading] = useState(false);
     const [testLoading, setTestLoading] = useState(null);
@@ -201,6 +203,22 @@ const Settings = ({ forceLocalAdmin = false }) => {
         } finally {
             setSaving(false);
             // Auto hide message
+            setTimeout(() => setMessage(null), 3000);
+        }
+    };
+
+    const luuPin = async () => {
+        setDangLuuPin(true);
+        try {
+            const { data } = await axios.post('/api/config', { staff_pin_moi: pinMoi }, { headers: authHeader() });
+            if (gocRef.current) gocRef.current = { ...gocRef.current, pin_nv: data?.pin_nv };
+            setConfigs((prev) => ({ ...prev, pin_nv: data?.pin_nv }));
+            setPinMoi('');
+            setMessage({ type: 'success', text: 'Đã đổi PIN nhân viên.' });
+        } catch (error) {
+            setMessage({ type: 'error', text: loiLuuCauHinh(error, 'Chưa đổi được PIN, thử lại.') });
+        } finally {
+            setDangLuuPin(false);
             setTimeout(() => setMessage(null), 3000);
         }
     };
@@ -862,6 +880,30 @@ const Settings = ({ forceLocalAdmin = false }) => {
                             ))}
                         </div>
                     ))}
+
+                    {khoi('PIN nhân viên trên booth', (
+                        <div className="flex gap-2 sm:max-w-md">
+                            <input
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="off"
+                                maxLength={8}
+                                value={pinMoi}
+                                onChange={(e) => setPinMoi(e.target.value.replace(/\D/g, ''))}
+                                placeholder="4–8 chữ số"
+                                aria-label="PIN mới"
+                                className={oNhap}
+                            />
+                            <button
+                                type="button"
+                                onClick={luuPin}
+                                disabled={dangLuuPin || pinMoi.length < 4}
+                                className="shrink-0 rounded-xl bg-[#1a1a2e] px-5 text-sm font-bold text-white transition-all active:scale-95 disabled:opacity-40"
+                            >
+                                {dangLuuPin ? 'Đang lưu…' : 'Đổi PIN'}
+                            </button>
+                        </div>
+                    ), <span className="text-xs font-semibold text-gray-400">{configs.pin_nv ? 'Đã đặt riêng' : 'Đang dùng PIN mặc định'}</span>)}
 
                     {/* Điện thoại: nút Lưu nổi ngay trên thanh menu dưới (sticky không dính được vì <main> của
                         AdminLayout có overflow-x-hidden) -> luôn bấm được, không phải cuộn xuống cuối. */}

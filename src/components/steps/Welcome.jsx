@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import ManagementPanel from '../staff/ManagementPanel';
 import { Lock, X } from 'lucide-react';
+import { kiemPin, soChuPin } from '../../utils/pinNhanVien';
 
 const isVideoUrl = (url = '') => /\.(mp4|webm|mov)(\?|$)/i.test(url);
 
@@ -25,7 +26,7 @@ const Welcome = () => {
         if (isIdleSuspended) el.pause();
         else el.play().catch(() => { });
     }, [isIdleSuspended]);
-    const staffPin = String(configs?.staff_pin || '8888');
+    const dangKiemRef = useRef(false);
 
     const clearLongPress = () => {
         if (longPressTimer.current) {
@@ -67,21 +68,26 @@ const Welcome = () => {
         setPinError('');
     };
 
-    const submitPin = (value = pinInput) => {
-        if (String(value) === staffPin) {
+    const submitPin = async (value = pinInput) => {
+        if (dangKiemRef.current || !value) return;
+        dangKiemRef.current = true;
+        const kq = await kiemPin(configs, value).catch(() => ({ dung: false }));
+        dangKiemRef.current = false;
+        if (kq.dung) {
             closePinCard();
             setShowManagementPanel(true);
             return;
         }
-        setPinError('PIN không đúng.');
+        setPinError(kq.loi || 'PIN không đúng.');
         setPinInput('');
     };
 
     const appendPin = (digit) => {
+        if (dangKiemRef.current) return;
         setPinError('');
         const nextPin = `${pinInput}${digit}`.slice(0, 8);
         setPinInput(nextPin);
-        if (nextPin.length >= staffPin.length) {
+        if (nextPin.length >= soChuPin(configs)) {
             window.setTimeout(() => submitPin(nextPin), 80);
         }
     };

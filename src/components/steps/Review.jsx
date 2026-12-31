@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowRight, RotateCcw } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
+import { banNho, CANH_LUOI, thuHoiAnh } from '../../utils/banNho';
 
 const getPhotoUrl = (photo) => {
     if (!photo) return null;
@@ -18,9 +19,7 @@ const collectUrls = (arr) => (Array.isArray(arr) ? arr : []).flatMap((p) => {
 const revokeUnused = (urls, keep) => {
     const dangDung = new Set(keep);
     new Set(urls).forEach((u) => {
-        if (typeof u === 'string' && u.startsWith('blob:') && !dangDung.has(u)) {
-            try { URL.revokeObjectURL(u); } catch { /* ignore */ }
-        }
+        if (!dangDung.has(u)) thuHoiAnh(u);
     });
 };
 
@@ -70,7 +69,7 @@ const getReviewGrid = (layout) => {
 };
 
 const Review = () => {
-    const { nextStep, goToStep, sessionData, updateSessionData, timeLeft, isSessionActive, timedOut, configs } = useWorkflow();
+    const { nextStep, goToStep, sessionData, updateSessionData, isSessionActive, timedOut, configs } = useWorkflow();
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
     const secondaryTextColor = configs?.brand_text_secondary || '#5E6B78';
     const logoUrl = configs?.logo_main || '/logo_tomato.png';
@@ -278,7 +277,7 @@ const Review = () => {
                                         style={{ flex: currentLayout.type === 'strip' ? 1 : undefined }}
                                     >
                                         {photoSrc ? (
-                                            <img src={photoSrc} className="h-full w-full object-cover" alt={`Ảnh trong ô ${index + 1}`} />
+                                            <img src={banNho(photoSrc, CANH_LUOI)} className="h-full w-full object-cover" alt={`Ảnh trong ô ${index + 1}`} />
                                         ) : (
                                             <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-[#D5B895]/45 text-4xl font-light text-[#D5B895]/70">
                                                 +
@@ -314,7 +313,7 @@ const Review = () => {
                                         disabled={!canFill}
                                         className="h-full w-full disabled:cursor-default"
                                     >
-                                        {photoSrc && <img src={photoSrc} className="h-full w-full object-cover" alt={`Ảnh đã chụp ${index + 1}`} />}
+                                        {photoSrc && <img src={banNho(photoSrc, CANH_LUOI)} className="h-full w-full object-cover" alt={`Ảnh đã chụp ${index + 1}`} />}
                                     </button>
 
                                     {/* Up lại từng tấm chỉ có ý nghĩa khi chụp tại quầy; ảnh tải từ
@@ -367,7 +366,7 @@ const Review = () => {
                             animate={{ opacity: 1 }}
                             exit={{ opacity: 0 }}
                             onClick={() => setShowError(false)}
-                            className="absolute inset-0 bg-black/40 backdrop-blur-sm"
+                            className="absolute inset-0 bg-black/55"
                         />
                         <motion.div
                             initial={{ opacity: 0, scale: 0.94, y: 16 }}

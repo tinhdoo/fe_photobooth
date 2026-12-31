@@ -18,7 +18,7 @@ const TEN_CHO = [
     ['chup', 'Chụp → hiện ảnh'], ['chup_may', '· máy ảnh chụp + gửi ảnh'], ['lat_anh', '· lật gương ảnh'], ['tao_qr', 'Tạo mã QR'], ['ghep', 'Ghép ảnh'], ['gui_in', 'Gửi lệnh in'],
     ['den_qr', 'Bấm In → lưu lượt'], ['luu', 'Lưu lượt'], ['tai_nen', 'Tải ảnh gốc'], ['tach_nen', 'Tách nền ảnh thẻ'],
     ['mat_hinh', 'Máy ảnh mất hình'],
-    ['ca_xem', 'Chỉnh ảnh: vẽ xem trước'], ['ca_do_mat', '· dò mặt 1 ảnh'], ['ca_goc', 'Chỉnh ảnh: làm ảnh gốc'],
+    ['ca_xem', 'Chỉnh ảnh: vẽ xem trước'], ['ca_do_mat', '· dò mặt 1 ảnh'], ['ca_goc', '· hoàn thiện 1 ảnh'], ['hoan_thien', 'Chỉnh ảnh: chờ hoàn thiện'], ['doi_mau', 'Khung & in: đổi filter'],
 ];
 // Card đồ hoạ "phần mềm" = trình duyệt đang vẽ bằng CPU (Chrome không dùng được card: bị chặn / tắt tăng tốc / driver) -> Chỉnh ảnh, Khung & in chậm.
 const GPU_MEM = /swiftshader|llvmpipe|basic render|microsoft basic|khong_co_webgl/i;
@@ -36,10 +36,13 @@ const MayTinh = ({ pc, tt }) => {
     const ve = tt?.ve_chinh_anh || {};
     const cpuVe = ve.cpu || 0;
     const mem = GPU_MEM.test(pc.gpu || '');
+    const cardWin = Object.entries(tt?.card_win || {}).sort((a, b) => b[1] - a[1])[0]?.[0]; // booth >= 0.0.48
+    const tatTangToc = (tt?.tang_toc?.tat || 0) > (tt?.tang_toc?.bat || 0);
     return (
         <p className="mt-2 text-[11px] leading-snug text-gray-500" title={pc.gpu || ''}>
             <span className={mem ? 'font-bold text-red-600' : 'font-semibold text-[#1a1a2e]'}>{gonGpu(pc.gpu) || 'Không rõ card đồ hoạ'}</span>
             {pc.cpu ? ` · ${pc.cpu} luồng` : ''}{pc.ram ? ` · ${pc.ram} GB+` : ''}{pc.man ? ` · ${pc.man}` : ''}
+            {mem && cardWin && <span className="block text-red-600">Windows dùng {cardWin}{tatTangToc ? ' · Chrome đang tắt tăng tốc đồ hoạ' : ''}</span>}
             {cpuVe > 0 && <span className="block font-bold text-red-600">Chỉnh ảnh vẽ bằng CPU {cpuVe}/{cpuVe + (ve.gpu || 0)} lượt</span>}
         </p>
     );

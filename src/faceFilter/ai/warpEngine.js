@@ -8,6 +8,8 @@
 
 // Số primitive tối đa (12 mặt x ~9 primitive). Mỗi primitive chiếm 2 vec4 uniform; máy có ít uniform hơn
 // thì tự hạ (xem constructor).
+import { taoCanvas } from './taoCanvas.js';
+
 const WANT_WARPS = 128;
 // Chrome giới hạn bộ đệm vẽ WebGL (ảnh 5799x6000 bị co thành ~5662x5858 mà không báo lỗi),
 // nên ảnh lớn được vẽ thành từng ô rồi ghép lại.
@@ -75,7 +77,7 @@ function compile(gl, type, src) {
 
 export class WarpEngine {
     constructor() {
-        this.canvas = document.createElement('canvas');
+        this.canvas = taoCanvas(300, 150);
         const gl = this.canvas.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true });
         if (!gl) throw new Error('Trình duyệt không hỗ trợ WebGL');
         this.gl = gl;
@@ -151,9 +153,7 @@ export class WarpEngine {
             this.drawTile(width, height, 0, 0, width, height);
             return this.canvas;
         }
-        const out = document.createElement('canvas');
-        out.width = width;
-        out.height = height;
+        const out = taoCanvas(width, height);
         const ctx = out.getContext('2d');
         for (let ty = 0; ty < height; ty += TILE) {
             for (let tx = 0; tx < width; tx += TILE) {

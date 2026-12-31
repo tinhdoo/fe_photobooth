@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import ManagementPanel from './ManagementPanel';
+import { kiemPin, soChuPin } from '../../utils/pinNhanVien';
 
 // Cổng thoát cho NHÂN VIÊN khả dụng ở MỌI bước (kể cả lúc đang Chụp/Review/Edit) — dùng khi
 // phiên bị kẹt/lỗi giữa chừng. Gắn ở MainLayout nên phủ toàn bộ luồng booth.
@@ -9,13 +10,13 @@ import ManagementPanel from './ManagementPanel';
 // (có nút Về màn chủ / Thoát kiosk). Vùng hotspot trong suốt, khách không thấy & không bấm nhầm.
 const StaffEscape = () => {
     const { configs } = useWorkflow();
-    const staffPin = String(configs?.staff_pin || '8888');
 
     const [showPinCard, setShowPinCard] = useState(false);
     const [showPanel, setShowPanel] = useState(false);
     const [pinInput, setPinInput] = useState('');
     const [pinError, setPinError] = useState('');
     const longPressTimer = useRef(null);
+    const dangKiemRef = useRef(false);
 
     const clearLongPress = () => {
         if (longPressTimer.current) {
@@ -40,21 +41,26 @@ const StaffEscape = () => {
         setPinError('');
     };
 
-    const submitPin = (value = pinInput) => {
-        if (String(value) === staffPin) {
+    const submitPin = async (value = pinInput) => {
+        if (dangKiemRef.current || !value) return;
+        dangKiemRef.current = true;
+        const kq = await kiemPin(configs, value).catch(() => ({ dung: false }));
+        dangKiemRef.current = false;
+        if (kq.dung) {
             closePinCard();
             setShowPanel(true);
             return;
         }
-        setPinError('PIN không đúng.');
+        setPinError(kq.loi || 'PIN không đúng.');
         setPinInput('');
     };
 
     const appendPin = (digit) => {
+        if (dangKiemRef.current) return;
         setPinError('');
         const nextPin = `${pinInput}${digit}`.slice(0, 8);
         setPinInput(nextPin);
-        if (nextPin.length >= staffPin.length) {
+        if (nextPin.length >= soChuPin(configs)) {
             window.setTimeout(() => submitPin(nextPin), 80);
         }
     };

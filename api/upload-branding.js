@@ -78,9 +78,11 @@ async function ghiHinhNen(supabase, bucket, key, url, revision) {
     const tron = (hienTai) => ({ ...hienTai, [key]: url, branding_revision: revision, updated_at: new Date().toISOString() });
     const daLuu = await suaCauHinhApp(supabase, tron, () => readConfig(supabase, bucket));
     const config = daLuu || tron(await readConfig(supabase, bucket)); // chưa có bảng app_configs: chỉ còn bản trong storage
+    // Kho công khai: bản sao không được chứa PIN / mật khẩu (giống api/config.js).
+    const { staff_pin: _p, mode_switch_password: _m, pin_nv: _n, hidden_booths: _h, ...anToan } = config || {};
     const { error } = await supabase.storage
         .from(bucket)
-        .upload('config/app.json', Buffer.from(JSON.stringify(config, null, 2), 'utf8'), {
+        .upload('config/app.json', Buffer.from(JSON.stringify(anToan, null, 2), 'utf8'), {
             contentType: 'application/json',
             upsert: true,
         });

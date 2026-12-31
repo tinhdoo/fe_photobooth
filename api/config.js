@@ -1,6 +1,7 @@
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
-import { requireActiveAdmin } from '../lib/auth.js';
+import { requireActiveAdmin, dauPin } from '../lib/auth.js';
 import { suaCauHinhApp } from '../lib/cauHinh.js';
+import { clientIp, docLuot, giayKhoa, chotLuot } from '../lib/rateLimit.js';
 
 const DEFAULT_CONFIG = {
     price: 60000,
@@ -24,7 +25,38 @@ const PRICE_KEYS = ['price', 'print_price'];
 // Khoá do server tự ghi (ẩn booth, mốc xoá doanh thu, đổi khung / hình nền). Client gửi lên chỉ có thể là bản CŨ đọc lúc mở
 // trang: nhận vào là booth vừa ẩn hiện lại, booth đang mở không tải lại khung mới.
 const KHOA_SERVER = ['hidden_booths', 'revenue_reset_at', 'frame_revision', 'frame_revision_layout', 'branding_revision',
-    'price_updated_at', 'updated_at'];
+    'price_updated_at', 'updated_at', 'pin_nv'];
+
+const PIN_HOP_LE = /^\d{4,8}$/;
+const PIN_SAI_TOI_DA = 10;
+const PIN_SAI_CA_MANG = 40;
+const PIN_CUA_SO_MS = 15 * 60 * 1000;
+
+// Booth hỏi PIN nhân viên vừa nhập có đúng không. Mỗi máy chỉ hỏi tới khi đúng một lần rồi tự nhớ (src/utils/pinNhanVien.js).
+async function kiemPin(req, res, supabase, cfg) {
+    // Mỗi máy đếm riêng: cả quán chung một mạng, một máy bấm sai không được khoá PIN đúng ở máy khác. Trần theo mạng chặn dò PIN
+    // bằng mã máy bịa.
+    const mang = `pinbooth:${clientIp(req)}`;
+    const may = String(req.body?.device_id || '').replace(/[^\w-]/g, '').slice(0, 64);
+    const khoaDem = [[`${mang}:${may}`, PIN_SAI_TOI_DA], [mang, PIN_SAI_CA_MANG]];
+    const dangKhoa = (giay) => json(res, 429, { error: `Nhập sai PIN quá nhiều lần. Thử lại sau ${Math.ceil(giay / 60)} phút.` });
+    const docs = await Promise.all(khoaDem.map(([k]) => docLuot(supabase, k)));
+    let khoa = Math.max(...khoaDem.map(([k, han], i) => giayKhoa(docs[i], k, han)));
+    if (khoa > 0) return dangKhoa(khoa);
+    const pin = String(req.body?.pin || '');
+    const dung = !!cfg.pin_nv && PIN_HOP_LE.test(pin) && dauPin(pin) === cfg.pin_nv;
+    khoa = Math.max(...await Promise.all(khoaDem.map(([k, han], i) => chotLuot(supabase, k, han, PIN_CUA_SO_MS, !dung, docs[i]))));
+    if (khoa > 0) return dangKhoa(khoa);
+    return json(res, 200, { dung, v: cfg.pin_nv || '' });
+}
+
+// Không trả ra ngoài, không ghi vào bản sao trên kho công khai (GET mở cho mọi người).
+const KHOA_BI_MAT = ['staff_pin', 'mode_switch_password'];
+const boBiMat = (cfg) => {
+    const o = { ...cfg };
+    KHOA_BI_MAT.forEach((k) => { delete o[k]; });
+    return o;
+};
 
 async function resolveBucket(supabase) {
     const configuredBucket = process.env.SUPABASE_BUCKET || 'tomato';
@@ -71,7 +103,10 @@ async function readConfig(supabase, bucket) {
 }
 
 async function ghiBanSao(supabase, bucket, config) {
-    const payload = Buffer.from(JSON.stringify(config, null, 2), 'utf8');
+    const sao = boBiMat(config);
+    delete sao.pin_nv; // kho công khai; dấu của PIN 4-8 số dò ngược được
+    delete sao.hidden_booths;
+    const payload = Buffer.from(JSON.stringify(sao, null, 2), 'utf8');
     const { error } = await supabase.storage
         .from(bucket)
         .upload('config/app.json', payload, {
@@ -91,16 +126,21 @@ export default async function handler(req, res) {
         const bucket = await resolveBucket(supabase);
 
         if (req.method === 'GET') {
-            return json(res, 200, await readConfig(supabase, bucket));
+            return json(res, 200, boBiMat(await readConfig(supabase, bucket)));
         }
 
         if (req.method === 'POST') {
+            if (req.body?.action === 'kiem_pin') return kiemPin(req, res, supabase, await readConfig(supabase, bucket));
             // Lưu cấu hình CHỈ admin đã đăng nhập. Booth tự kéo giá, lịch giá, thời gian phiên, hình nền
             // từ đây (CLOUD_SYNC_KEYS) -> trước 2026-10-06 ai cũng POST được là đổi giá / hình nền của MỌI
             // booth. GET vẫn mở (booth đọc không có token).
             if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
-            const body = { ...(req.body || {}) };
+            const { staff_pin_moi: pinMoi, ...body } = req.body || {};
             KHOA_SERVER.forEach((k) => { delete body[k]; });
+            if (pinMoi !== undefined) {
+                if (!PIN_HOP_LE.test(String(pinMoi))) return json(res, 400, { error: 'PIN gồm 4 đến 8 chữ số.' });
+                body.pin_nv = dauPin(pinMoi);
+            }
             const now = new Date().toISOString();
             const tron = (hienTai) => {
                 const current = { ...DEFAULT_CONFIG, ...hienTai };
@@ -127,7 +167,7 @@ export default async function handler(req, res) {
                 if (!daLuu) throw e;
                 console.warn('Config storage backup failed:', e?.message || e);
             }
-            return json(res, 200, next);
+            return json(res, 200, boBiMat(next));
         }
 
         return methodNotAllowed(res);

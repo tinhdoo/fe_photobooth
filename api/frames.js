@@ -224,8 +224,10 @@ async function listFrames(req, res, supabase, bucket) {
     // mới nhất trước như cũ -> admin thấy ngay để kéo vào chỗ; khung đã xoá thì tên thừa tự bị bỏ qua.
     const viTri = new Map((Array.isArray(thuTu[layout]) ? thuTu[layout] : []).map((ten, i) => [ten, i]));
     if (viTri.size > 0) {
-        const moi = frames.filter((f) => !viTri.has(f.name));
-        const daXep = frames.filter((f) => viTri.has(f.name)).sort((a, b) => viTri.get(a.name) - viTri.get(b.name));
+        // Tên lưu trong thứ tự đã qua cleanFrameName; khung chép thẳng vào kho có thể còn dấu / ngoặc trong tên.
+        const cho = (f) => viTri.get(f.name) ?? viTri.get(cleanFrameName(f.name));
+        const moi = frames.filter((f) => cho(f) === undefined);
+        const daXep = frames.filter((f) => cho(f) !== undefined).sort((a, b) => cho(a) - cho(b));
         return json(res, 200, [...moi, ...daXep]);
     }
     return json(res, 200, frames);

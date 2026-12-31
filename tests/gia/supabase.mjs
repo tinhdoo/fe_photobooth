@@ -149,6 +149,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = 'khoa-gia';
 process.env.AUTH_SECRET = 'bi-mat-test';
 process.env.SEPAY_API_KEY = 'khoa-sepay-test';
 process.env.ADMIN_USERNAME = 'sep';
+process.env.ADMIN_PASSWORD = 'mk-sep';
 process.env.CRON_SECRET = 'cron-test';
 
 export function lamMoi() {

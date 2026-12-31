@@ -14,11 +14,10 @@
 // nhiều lần; máy không dùng được WebGL thì tự chạy đường canvas bên dưới như trước.
 
 import { getLookGL, setLookGLEnabled } from './lookGL.js';
+import { taoCanvas } from './taoCanvas.js';
 
 function makeCanvas(w, h) {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
+    const c = taoCanvas(w, h);
     // Không dùng được card đồ hoạ (máy thiếu driver, Chrome rơi về SwiftShader): đường canvas đọc/ghi điểm ảnh
     // liên tục -> để mọi canvas trung gian ở CPU, không để trên card "phần mềm" rồi đọc ngược (đo 17/11).
     if (!getLookGL()) c.getContext('2d', { willReadFrequently: true });
@@ -56,6 +55,8 @@ function nhoMask(key, build) {
     if (maskNho.size > MASK_NHO_MAX) maskNho.delete(maskNho.keys().next().value);
     return v;
 }
+/** Quên mọi mask. Worker vẽ ảnh lớn nhận bản sao `faces` mới mỗi lượt nên mask cũ không bao giờ khớp lại, chỉ chiếm chỗ. */
+export const quenMask = () => maskNho.clear();
 function makeMaskCanvas(w, h) {
     const c = makeCanvas(w, h);
     c.getContext('2d', { willReadFrequently: true });

@@ -1,4 +1,6 @@
-import { createContext, useCallback, useContext, useState, useEffect, useRef } from 'react';
+import { createContext, useCallback, useContext, useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import { ghiThongTin } from '../utils/doMuot';
+import { taoDongHo } from '../utils/dongHo';
 import { guiLenhMayAnh } from '../utils/lenhMayAnh';
 import { getDeviceId, getDeviceName, setDeviceName } from '../utils/deviceId';
 import { isSupabaseBrowserConfigured, supabase } from '../services/supabaseClient';
@@ -67,6 +69,8 @@ const CLOUD_SYNC_KEYS = [
     'id_photo_price', 'id_photo_print_price',
     // Ghi chú dưới từng bố cục ở màn Chọn bố cục (utils/ghiChuBoCuc.js).
     'layout_notes',
+    // PIN nhân viên đổi từ trang Cài đặt: chỉ là dấu HMAC, không phải PIN (utils/pinNhanVien.js).
+    'pin_nv',
     // Tích điểm SĐT (thẻ mèo): admin bật ở trang Tích điểm trên cloud sau khi đã chạy db/tich_diem.sql.
     'tich_diem_bat',
 ];
@@ -265,10 +269,11 @@ export const WorkflowProvider = ({ children }) => {
                 if (res.ok) configData = await res.json();
             }
 
+            // Mất mạng: vẫn áp cấu hình lưu tại máy (chế độ máy ảnh, màu in...). Trước đây lỗi ở đây là bỏ cả hai.
             if (isLocalApp() && CLOUD_API_URL) {
-                const cloudRes = await fetch(`${cloudApiPath('/api/config')}?t=${Date.now()}`, { cache: 'no-store' });
-                if (cloudRes.ok) {
-                    const cloudData = await cloudRes.json();
+                const cloudRes = await fetch(`${cloudApiPath('/api/config')}?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout?.(15000) }).catch(() => null);
+                if (cloudRes?.ok) {
+                    const cloudData = await cloudRes.json().catch(() => ({}));
                     const syncedConfig = {};
                     CLOUD_SYNC_KEYS.forEach((key) => {
                         if (cloudData[key] !== undefined) syncedConfig[key] = cloudData[key];
@@ -400,7 +405,9 @@ export const WorkflowProvider = ({ children }) => {
             setModeOfSession(null);
             // Về Welcome bằng nút Quay lại thì trang không tải lại: bỏ giá đã chốt + chế độ ảnh thẻ của khách trước, kẻo khách sau
             // bị tính giá cũ (luồng ảnh thẻ không qua màn Bố cục nên không chốt lại giá).
-            setSessionData(p => (p.giaLuot || p.captureMode !== 'normal' ? { ...p, giaLuot: null, captureMode: 'normal' } : p));
+            // Số tờ cũng vậy: khách trước chọn 4 tờ rồi bấm Quay lại, nhân viên bật Sự kiện là khách sau in 4 tờ.
+            setSessionData(p => (p.giaLuot || p.captureMode !== 'normal' || p.printQuantity !== 1
+                ? { ...p, giaLuot: null, captureMode: 'normal', printQuantity: 1 } : p));
         } else setModeOfSession(old => old ?? configuredEventMode);
     }, [currentStep, configuredEventMode]);
     // Ảnh thẻ bật RIÊNG từng máy (admin bật ở trang Thiết bị trên cloud; api/devices device_features). Máy tắt thì
@@ -506,6 +513,9 @@ export const WorkflowProvider = ({ children }) => {
                         localStorage.setItem("DEVICE_ID", activeDeviceId);
                     }
                     if (sysData.machine && typeof sysData.machine === 'object') machine = sysData.machine;
+                    // Booth >= 0.0.48: card Windows đang dùng + công tắc tăng tốc đồ hoạ của Chrome (thẻ Độ mượt).
+                    if (sysData.do_hoa?.card) ghiThongTin('card_win', sysData.do_hoa.card);
+                    if (typeof sysData.do_hoa?.tang_toc === 'boolean') ghiThongTin('tang_toc', sysData.do_hoa.tang_toc ? 'bat' : 'tat');
                 }
             } catch (error) {
                 console.warn("Could not fetch system device_id, using fallback", error);
@@ -712,37 +722,26 @@ export const WorkflowProvider = ({ children }) => {
 
     const goToStep = (step) => setCurrentStep(step);
 
-    // ĐỒNG HỒ PHIÊN THEO CHẶNG (xem changCuaBuoc / soGiayChang). `han` = tổng số giây của các chặng ĐÃ VÀO, `daChay` = số
-    // giây đã trôi từ lúc vào lượt; còn lại = han - daChay -> giờ chặng trước dùng không hết tự cộng sang chặng sau.
-    // Quay lại bước trước (chụp lại từ Chọn ảnh, lùi từ Chọn khung) KHÔNG cộng thêm giờ: dùng chung hạn của chặng xa nhất
-    // đã tới. Hết hạn thì chỉ bước đang đứng tự hoàn tất (timedOut); sang chặng mới là có giờ của chặng đó.
-    // han / chặng đã vào là ref cập nhật NGAY trong lúc render: bước mới mount đã thấy timedOut=false — cập nhật bằng
-    // effect thì bước mới (effect con chạy trước effect cha) thấy timedOut cũ của chặng trước và tự hoàn tất luôn.
+    // ĐỒNG HỒ PHIÊN THEO CHẶNG (xem changCuaBuoc / soGiayChang, cách tính ở utils/dongHo.js). Hết hạn thì chỉ bước đang đứng tự
+    // hoàn tất (timedOut); sang chặng mới là có giờ của chặng đó. Vào chặng NGAY trong lúc render: bước mới mount đã thấy
+    // timedOut=false — cập nhật bằng effect thì bước mới (effect con chạy trước effect cha) thấy timedOut cũ của chặng
+    // trước và tự hoàn tất luôn.
     const laTaiLen = sessionData.source === 'upload';
     const [isSessionActive, setIsSessionActive] = useState(false);
-    const [daChay, setDaChay] = useState(0);
-    const hanRef = useRef(0);
-    const changDaVaoRef = useRef(new Set());
+    const [dongHo] = useState(taoDongHo);
     const changHienTai = changCuaBuoc(currentStep, laTaiLen);
-    if (isSessionActive && changHienTai && !changDaVaoRef.current.has(changHienTai)) {
-        changDaVaoRef.current.add(changHienTai);
-        hanRef.current += soGiayChang(changHienTai, configs);
-    }
-    const timeLeft = isSessionActive ? Math.max(0, hanRef.current - daChay) : 0;
-    const timedOut = isSessionActive && !!changHienTai && hanRef.current > 0 && daChay >= hanRef.current;
+    if (isSessionActive) dongHo.vaoChang(changHienTai, soGiayChang(changHienTai, configs));
+    const timedOut = isSessionActive && !!changHienTai && dongHo.hetGio();
     const SESSION_DURATION = soGiayChang(changHienTai || (laTaiLen ? 'tai_len' : 'chup'), configs);
     // Cộng thêm NGUYÊN giờ của chặng đang đứng tính từ BÂY GIỜ (màn Chụp: hết giờ mà máy ảnh hỏng chưa chụp được tấm
     // nào -> nhân viên sửa xong bấm "Thử chụp lại"). Khách đã trả tiền nên không để lượt mất trắng.
-    const [, setNhipHan] = useState(0);
+    const [, setNhipHan] = useState(0); // vẽ lại để timedOut đổi theo đồng hồ
     const themGioChang = () => {
-        const giay = soGiayChang(changHienTai || 'chup', configs);
-        setDaChay((d) => { hanRef.current = d + giay; return d; });
+        dongHo.themGio(soGiayChang(changHienTai || 'chup', configs));
         setNhipHan((n) => n + 1);
     };
     const batDauDongHo = () => {
-        changDaVaoRef.current = new Set();
-        hanRef.current = 0;
-        setDaChay(0);
+        dongHo.batDau();
         setIsSessionActive(true);
     };
     // Đang chờ upload ảnh nền hoàn tất trước khi reset -> hiện overlay "Đang lưu ảnh...".
@@ -833,10 +832,10 @@ export const WorkflowProvider = ({ children }) => {
     useEffect(() => {
         if (!coDemGio) return undefined;
         const interval = setInterval(() => {
-            setDaChay((d) => (d < hanRef.current ? d + 1 : d));
+            if (dongHo.nhip()) setNhipHan((n) => n + 1);
         }, 1000);
         return () => clearInterval(interval);
-    }, [coDemGio]);
+    }, [coDemGio, dongHo]);
 
     // --- Điều khiển Live View Canon theo bước ---
     useEffect(() => {
@@ -975,7 +974,7 @@ export const WorkflowProvider = ({ children }) => {
                 updateSessionData,
                 isEventMode,
                 toggleEventMode,
-                timeLeft, // giây còn lại của chặng hiện tại (đã cộng phần dư chặng trước)
+                dongHo, // giây còn lại của chặng: useGioConLai() (vẽ lại mỗi giây) hoặc dongHo.conLai() (đọc lúc cần)
                 changHienTai,
                 isSessionActive,
                 photoEditOn,
@@ -1001,3 +1000,9 @@ export const WorkflowProvider = ({ children }) => {
 };
 
 export const useWorkflow = () => useContext(WorkflowContext);
+
+/** Giây còn lại của chặng hiện tại (đã cộng phần dư chặng trước). Chỉ thành phần gọi hook này vẽ lại mỗi giây. */
+export const useGioConLai = () => {
+    const { dongHo } = useWorkflow();
+    return useSyncExternalStore(dongHo.theoDoi, dongHo.conLai);
+};

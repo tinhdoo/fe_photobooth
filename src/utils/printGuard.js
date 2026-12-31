@@ -1,5 +1,13 @@
 export function acceptedJob(job, sessionId) {
-    return !!job && job.session_uuid === sessionId && ['sent', 'pending'].includes(job.status);
+    // 'waiting' (đang chờ máy in) và 'review' (nhân viên đối soát) là lệnh backend ĐÃ NHẬN: bấm In lại nó trả đúng lệnh đó. Trước đây
+    // coi là chưa nhận nên màn In báo lỗi mãi, khách không sang được màn mã QR.
+    return !!job && job.session_uuid === sessionId && ['sent', 'pending', 'waiting', 'review'].includes(job.status);
+}
+
+// Lệnh GỐC của lượt đã được nhận chưa (trong danh sách lệnh của phiên). Lệnh in thêm (mã 'it-...') khách mua riêng không tính:
+// trước đây tấm gốc hỏng mà khách đã mua in thêm thì bị coi là đã in, không mời in lại.
+export function coLenhGoc(jobs, sessionId) {
+    return (Array.isArray(jobs) ? jobs : []).some((j) => acceptedJob(j, sessionId) && !String(j.uuid || '').startsWith('it-'));
 }
 
 export function requireJob(job, sessionId) {

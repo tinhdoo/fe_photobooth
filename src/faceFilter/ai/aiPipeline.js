@@ -6,13 +6,7 @@
 import { applyLook } from './lookStage.js';
 import { getWarpEngine } from './warpEngine.js';
 import { getLookGL } from './lookGL.js';
-
-function makeCanvas(w, h) {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    return c;
-}
+import { taoCanvas } from './taoCanvas.js';
 
 // Tên anchor hợp lệ trong khai báo warp -> điểm trên geometry. ai-filters.json viết kiểu 'left_eye' còn geometry
 // dùng 'leftEye' -> trước đây các warp ở mắt rơi hết về giữa mặt. Nhận cả hai kiểu viết.
@@ -54,7 +48,7 @@ export function buildPrimitives(filter, faces) {
  * @returns canvas kết quả (bản sao độc lập, an toàn để dùng tiếp).
  */
 export function renderAIFilter({ image, faces, filter, width, height }) {
-    const work = makeCanvas(width, height);
+    const work = taoCanvas(width, height);
     // Không dùng được card đồ hoạ -> làm đẹp bằng canvas (đọc/ghi điểm ảnh): để canvas ở CPU (xem lookStage makeCanvas).
     const ctx = work.getContext('2d', getLookGL() ? undefined : { willReadFrequently: true });
     ctx.drawImage(image, 0, 0, width, height);
@@ -76,7 +70,7 @@ export function renderAIFilter({ image, faces, filter, width, height }) {
     if (!primitives.length) return work;
 
     const gl = getWarpEngine().render(work, width, height, primitives);
-    const result = makeCanvas(width, height);
+    const result = taoCanvas(width, height);
     result.getContext('2d').drawImage(gl, 0, 0);
     return result;
 }

@@ -137,7 +137,7 @@ const DoiDiem = ({ gia, mau, onApDung }) => {
                 </>
             )}
             {xacNhan && the && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6">
                     <div className="w-full max-w-md rounded-3xl bg-white p-8 text-center shadow-2xl">
                         <img src="/tich-diem/logo.png" alt="" className="mx-auto mb-3 h-20 w-auto" draggable={false} />
                         <h3 className="text-3xl font-bold" style={{ color: MAU_THE.vien }}>Đổi voucher {xacNhan.giaTri / 1000}K?</h3>

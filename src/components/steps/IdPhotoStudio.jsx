@@ -1,4 +1,4 @@
-import { acceptedJob, requireJob, withDeadline } from '../../utils/printGuard';
+import { coLenhGoc, requireJob, withDeadline } from '../../utils/printGuard';
 // IdPhotoStudio.jsx — BƯỚC 8, chỉ có trong luồng ảnh thẻ ("Ảnh thẻ của bạn").
 // Hai bước trong cùng một màn (mỗi lúc khách chỉ làm một việc — dễ hiểu trên máy cảm ứng):
 //   1. Chỉnh ảnh: chọn tấm ưng nhất, màu nền, chỉnh mặt (Làm đẹp / Gương mặt / Xoá mụn — cùng bộ máy với bước 5.5,
@@ -27,6 +27,7 @@ import {
     addSpot, popSpot, clearSpots, MAX_SPOTS,
 } from '../../faceFilter/ai/photoEditState';
 import { Loader2, Printer, ArrowLeft, ArrowRight, AlertTriangle, Eye, ChevronLeft, ChevronRight, Undo2, X, User, Check } from 'lucide-react';
+import { nenCanvas } from '../../utils/nenCanvas';
 
 // Cỡ MỘT ô ảnh thẻ khi xử lý. Ô 3x4 cm ở 300 DPI là 354x472 px; nhân đôi cho nét khi in.
 // KHÔNG xử lý ở cỡ ảnh gốc: đo được ảnh Canon 3984x2656 làm khoá luồng chính hơn 90 giây.
@@ -227,13 +228,19 @@ const IdPhotoStudio = () => {
     // mất mạng thì vẫn còn "Không khung"; khung không tải được cấu hình thì dùng ô mặc định.
     useEffect(() => {
         let alive = true;
-        Promise.all(KIEU_TO_ANH_THE.map((l) => axios
-            .get(`${FRAME_API_URL}/api/frames`, { params: { layout: l.id }, timeout: 15000 })
-            .then((r) => (Array.isArray(r.data) ? r.data : []))
-            .catch((e) => { console.warn('[IdPhotoStudio] tải khung', l.id, 'lỗi:', e?.message || e); return []; })))
-            .then((theoKieu) => {
-                if (!alive) return;
-                const ds = theoKieu.flat().filter((f) => f && f.url).map((f) => ({
+        let hen = null;
+        const theoKieuTo = new Map(); // kiểu tờ -> khung đã tải; kiểu nào lỗi thì tải lại ở nền, thưa dần
+        const tai = (lan) => {
+            const conThieu = KIEU_TO_ANH_THE.filter((l) => !theoKieuTo.has(l.id));
+            return Promise.all(conThieu.map((l) => axios
+                .get(`${FRAME_API_URL}/api/frames`, { params: { layout: l.id }, timeout: 15000 })
+                .then((r) => { if (Array.isArray(r.data)) theoKieuTo.set(l.id, r.data); })
+                .catch((e) => console.warn('[IdPhotoStudio] tải khung', l.id, 'lỗi:', e?.message || e))))
+            .then(() => {
+                if (!alive) return undefined;
+                if (KIEU_TO_ANH_THE.some((l) => !theoKieuTo.has(l.id))) hen = setTimeout(() => tai(lan + 1), Math.min(30000, 4000 * 2 ** lan));
+                if (!conThieu.some((l) => theoKieuTo.has(l.id))) return undefined; // lần này không có gì mới
+                const ds = KIEU_TO_ANH_THE.flatMap((l) => theoKieuTo.get(l.id) || []).filter((f) => f && f.url).map((f) => ({
                     id: `${f.layout}/${f.name}`,
                     ten: String(f.name || '').replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' '),
                     layoutId: f.layout,
@@ -248,7 +255,9 @@ const IdPhotoStudio = () => {
                     .catch(() => k)));
             })
             .then((ds) => { if (alive && ds) setDsKhung([KHONG_KHUNG, ...ds]); });
-        return () => { alive = false; };
+        };
+        tai(0);
+        return () => { alive = false; clearTimeout(hen); };
     }, []);
 
     const anhKhung = useCallback((k) => {
@@ -445,7 +454,7 @@ const IdPhotoStudio = () => {
     const daXepHangIn = async (ma) => {
         try {
             const res = await axios.get(`${API_URL}/api/print/jobs`, { params: { session_id: ma }, timeout: 8000 });
-            return (Array.isArray(res.data) ? res.data : []).some((j) => acceptedJob(j, ma));
+            return coLenhGoc(res.data, ma);
         } catch {
             return false;
         }
@@ -499,7 +508,7 @@ const IdPhotoStudio = () => {
     };
 
     const guiLenhIn = async (to, k, maLanIn) => {
-        const blob = await withDeadline(new Promise(ok => to.toBlob(ok, 'image/png')), 'Xuất ảnh thẻ');
+        const blob = (await withDeadline(nenCanvas(to, 'image/png'), 'Xuất ảnh thẻ')).blob;
         if (!blob?.size) throw new Error('Ảnh thẻ rỗng.');
         const fd = new FormData();
         fd.append('file', blob, 'TomatoPhotobooth_anhthe.png');

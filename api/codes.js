@@ -462,7 +462,7 @@ async function login(req, res, supabase) {
     khoa = await chot(!laPhaoCuuSinh);
     if (khoa > 0) return khoaDangNhap(khoa);
     if (laPhaoCuuSinh) {
-        const token = signToken({ u: username, r: 'admin' }, ttl);
+        const token = signToken({ u: username, r: 'admin', mk: envPass }, ttl);
         return json(res, 200, { token, username, display_name: 'Quản trị', role: 'admin' });
     }
 

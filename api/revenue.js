@@ -208,7 +208,9 @@ async function deleteAllRows(supabase, table) {
 // Hard reset: xóa THẬT mọi dữ liệu liên quan doanh thu khỏi database + storage.
 // KHÔNG THỂ KHÔI PHỤC. Gồm: mã thanh toán, session, giao dịch QR, upload mobile,
 // và toàn bộ file ảnh/motion/session-json trong storage.
+const XOA_ANH_TOI_DA_MS = 40 * 1000;
 async function hardResetRevenueData(supabase) {
+    const batDau = Date.now();
     const bucket = await resolveBucket(supabase);
 
     // Ảnh khách nằm trên R2, chỉ tìm được qua các dòng sắp xoá -> xoá ảnh TRƯỚC. Lượt 'expired' đã dọn ảnh rồi.
@@ -218,9 +220,18 @@ async function hardResetRevenueData(supabase) {
         .neq('status', 'expired')
         .order('id', { ascending: true })
         .range(from, to));
-    const khoa = [...new Set(conAnh.flatMap(collectSessionR2Keys))];
-    const { hong } = await removeR2Keys(khoa);
-    if (hong.size) throw new Error(`Còn ${hong.size} ảnh chưa xoá được nên chưa xoá doanh thu. Hãy thử lại.`);
+    // Xoá theo từng nhóm lượt và đánh dấu nhóm đã xong: vài nghìn ảnh không kịp trong một lần chạy (Vercel cắt ở 60 giây), lần bấm
+    // sau làm tiếp phần còn lại thay vì xoá lại từ đầu rồi bị cắt mãi. Số liệu doanh thu còn nguyên tới khi hết sạch ảnh.
+    for (let i = 0; i < conAnh.length; i += 40) {
+        if (Date.now() - batDau > XOA_ANH_TOI_DA_MS) {
+            throw new Error(`Đã xoá ảnh của ${i}/${conAnh.length} lượt chụp, chưa xoá doanh thu. Bấm xoá lần nữa để làm tiếp.`);
+        }
+        const nhom = conAnh.slice(i, i + 40);
+        const { hong } = await removeR2Keys([...new Set(nhom.flatMap(collectSessionR2Keys))], 24);
+        if (hong.size) throw new Error(`Còn ${hong.size} ảnh chưa xoá được nên chưa xoá doanh thu. Hãy thử lại.`);
+        const { error } = await supabase.from('photo_sessions').update({ status: 'expired' }).in('id', nhom.map((s) => s.id));
+        if (error) throw error;
+    }
 
     // Mã thanh toán xoá sau cùng: có lỗi giữa chừng thì mã chưa bán vẫn còn.
     const deletedSessions = await deleteAllRows(supabase, 'photo_sessions');
@@ -490,13 +501,15 @@ async function clearBoothReports(supabase) {
     if (rErr && !isMissingTable(rErr)) throw rErr;
 }
 
-async function hideBooth(supabase, deviceId) {
-    let an = [];
+// Ẩn / hiện lại một booth ở trang Doanh thu.
+async function datAnBooth(supabase, deviceId, an) {
+    let ds = [];
     await suaCauHinhApp(supabase, (hienTai) => {
-        an = [...new Set([...(Array.isArray(hienTai.hidden_booths) ? hienTai.hidden_booths.map(String) : []), String(deviceId)])];
-        return { ...hienTai, hidden_booths: an };
+        const bo = (Array.isArray(hienTai.hidden_booths) ? hienTai.hidden_booths.map(String) : []).filter((x) => x !== String(deviceId));
+        ds = an ? [...bo, String(deviceId)] : bo;
+        return { ...hienTai, hidden_booths: ds };
     });
-    return an;
+    return ds;
 }
 
 export function mergeTransactions(payments, dbSessions, storageSessions) {
@@ -622,7 +635,7 @@ async function taiDoanhThu(supabase, query) {
         'rows', payments.length, dbSessions.length, 'storage', storageSessions.length);
     return {
         moc,
-        body: { totalRevenue, transactions, paymentBreakdown, chartData: [], revenueResetAt },
+        body: { totalRevenue, transactions, paymentBreakdown, chartData: [], revenueResetAt, hiddenBooths },
     };
 }
 
@@ -644,10 +657,10 @@ export default async function handler(req, res) {
         if (req.method === 'POST') {
 
             const action = String(req.body?.action || '').trim();
-            if (action === 'hide_booth') {
+            if (action === 'hide_booth' || action === 'unhide_booth') {
                 const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
                 if (!deviceId) return json(res, 400, { error: 'Missing device_id' });
-                const hidden = await hideBooth(supabase, deviceId);
+                const hidden = await datAnBooth(supabase, deviceId, action === 'hide_booth');
                 return json(res, 200, { success: true, hidden_booths: hidden });
             }
 

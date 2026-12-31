@@ -1,5 +1,5 @@
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
-import { deleteR2Object } from '../lib/r2.js';
+import { deleteR2Object, isR2Configured, listR2Keys } from '../lib/r2.js';
 import { requireActiveAdmin } from '../lib/auth.js';
 import { SESSION_ID_RE } from '../lib/uploads.js';
 
@@ -388,6 +388,29 @@ async function purgeExpiredSession(supabase, row) {
     } catch { /* bỏ qua lỗi cập nhật DB */ }
 }
 
+// Ảnh trên R2 không lượt nào trỏ tới: khách bỏ ngang lúc đang tải, album lưu hỏng... Cron chỉ biết ảnh qua bảng photo_sessions nên
+// trước đây chúng nằm lại mãi (ảnh mặt khách, địa chỉ công khai). Khoá có sẵn ngày tải lên; album chỉ sống 48 giờ nên quá 3 ngày
+// là chắc chắn không còn ai dùng.
+const R2_MO_COI_MS = 3 * 24 * 60 * 60 * 1000;
+const ngayCuaKhoa = (khoa) => /^booth\/(\d{4}-\d{2}-\d{2})\//.exec(khoa)?.[1] || '';
+export async function quetR2MoCoi(now, hanChot) {
+    const moc = new Date(now - R2_MO_COI_MS).toISOString().slice(0, 10);
+    let daXoa = 0;
+    let sau = '';
+    while (Date.now() < hanChot) {
+        const khoa = await listR2Keys('booth/', sau); // theo thứ tự tên = ngày cũ nhất trước
+        const cu = khoa.filter((k) => { const n = ngayCuaKhoa(k); return n && n < moc; });
+        for (let i = 0; i < cu.length; i += 200) {
+            if (Date.now() >= hanChot) return daXoa; // đêm sau làm tiếp
+            daXoa += (await removeR2Keys(cu.slice(i, i + 200))).deleted;
+        }
+        const cuoi = khoa[khoa.length - 1];
+        if (khoa.length < 1000 || ngayCuaKhoa(cuoi) >= moc) break;
+        sau = cuoi;
+    }
+    return daXoa;
+}
+
 async function cleanupExpiredCloud(req, res, supabase) {
     const secret = process.env.CLEANUP_SECRET;
     // Vercel Cron tự gửi header "Authorization: Bearer <CRON_SECRET>" -> chấp nhận cả hai, nếu không
@@ -497,6 +520,12 @@ async function cleanupExpiredCloud(req, res, supabase) {
         deletedStorageObjects += await removeStoragePaths(supabase, bucket, oldPaths);
     }
 
+    let deletedR2Orphans = 0;
+    if (isR2Configured()) {
+        // Function bị cắt ở 60 s.
+        try { deletedR2Orphans = await quetR2MoCoi(now, now + 50 * 1000); } catch (e) { console.error('Quet anh mo coi tren R2 loi:', e?.message || e); }
+    }
+
     const moreLikely = Array.isArray(sessions) && (sessions.length === SESSION_BATCH || expiredSessionRows < sessions.length);
 
     return json(res, 200, {
@@ -506,6 +535,7 @@ async function cleanupExpiredCloud(req, res, supabase) {
         expiredSessionRows,
         deletedMobileRows,
         deletedStorageObjects,
+        deletedR2Orphans,
         moreLikely, // true => còn backlog, nên gọi cleanup lại
     });
 }

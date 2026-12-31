@@ -1,43 +1,18 @@
 // Tải file của lượt lên cloud. Vercel chặn mỗi lần gửi trên ~4,5 MB: ảnh Canon 24 MP lật gương (JPEG 95%) thường 3-7 MB nên
 // trước 0.0.46 nhiều ảnh lẻ tải không lên, album của khách hiện ảnh vỡ. Ảnh to hơn thì nén lại cho vừa rồi mới gửi (bản in
 // không đụng tới, chỉ bản trên album); lỗi mạng thì thử lại.
+import { taoGoi } from './goiWorker.js';
+
 export const GIOI_HAN_TAI_LEN = 4 * 1000 * 1000;
 const CHO_THU_LAI_MS = [2000, 6000];
 
-let worker = null;
-let soViec = 0;
-const dangCho = new Map();
-function layWorker() {
-    if (worker) return worker;
-    worker = new Worker(new URL('./nenAnh.worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data }) => {
-        const viec = dangCho.get(data.id);
-        if (!viec) return;
-        dangCho.delete(data.id);
-        clearTimeout(viec.hen);
-        if (data.loi) viec.reject(new Error(data.loi));
-        else viec.resolve(data.blob);
-    };
-    worker.onerror = () => {
-        try { worker.terminate(); } catch { /* bỏ qua */ }
-        worker = null;
-        dangCho.forEach((v) => { clearTimeout(v.hen); v.reject(new Error('Bộ nén ảnh hỏng')); });
-        dangCho.clear();
-    };
-    return worker;
-}
+const nenVua = taoGoi(() => new Worker(new URL('./nenAnh.worker.js', import.meta.url), { type: 'module' }), 60000); // máy booth yếu, hai ảnh xếp hàng
 
 /** Ảnh lớn hơn giới hạn -> bản JPEG nhỏ hơn. Video, ảnh đã vừa, hoặc nén không được -> trả nguyên. */
 export async function vuaGioiHan(blob, toiDa = GIOI_HAN_TAI_LEN) {
     if (!blob || blob.size <= toiDa || !String(blob.type || 'image/jpeg').startsWith('image/')) return blob;
     try {
-        const nho = await new Promise((resolve, reject) => {
-            soViec += 1;
-            const id = soViec;
-            const hen = setTimeout(() => { dangCho.delete(id); reject(new Error('Nén ảnh quá giờ')); }, 60000); // máy booth yếu, hai ảnh xếp hàng
-            dangCho.set(id, { resolve, reject, hen });
-            layWorker().postMessage({ id, blob, toiDa });
-        });
+        const { blob: nho } = await nenVua({ blob, toiDa });
         return nho || blob;
     } catch (e) {
         console.warn('[guiAnh] nén ảnh không được, gửi bản gốc:', e?.message || e);
@@ -79,4 +54,36 @@ export async function thuLai(gui, { cho = CHO_THU_LAI_MS, hanMs = Infinity } = {
             }
         }
     }
+}
+
+const CHO_TAI_BU_MS = [10000, 20000, 30000, 60000, 60000, 60000];
+const VE_TAI_BU_MS = 10000;
+
+/**
+ * Tải ảnh lẻ / video của album ở nền rồi gắn vào lượt. Còn thiếu (mạng rớt lâu hơn mấy lần thử của `thuLai`) thì chờ rồi tải
+ * tiếp phần thiếu, thưa dần. Trước đây hết ba lần thử là thôi: mạng rớt 10-30 s đúng lúc in xong, album của khách thiếu ảnh mãi.
+ *  - taiThieu(): tải các ô còn thiếu   - conThieu(): còn ô nào thiếu   - gui(): gắn phần đã có vào lượt trên cloud
+ *  - dau(): dấu vết của phần đã tải, để chỉ gửi khi có gì mới
+ * Trả false = có ảnh đã lên cloud mà chưa gắn được vào album (resetSession gửi lại lần cuối).
+ */
+export async function taiDuAlbum({ taiThieu, conThieu, gui, dau, cho = CHO_TAI_BU_MS }) {
+    let daGui = null;
+    const thuGui = async () => {
+        const nay = dau();
+        if (nay === daGui) return;
+        try { await gui(); daGui = nay; } catch (e) { console.error('Gắn ảnh vào album không được:', e?.message || e); }
+    };
+    await taiThieu();
+    await thuGui();
+    for (const ms of cho) {
+        if (!conThieu() && dau() === daGui) break;
+        if (!voVe) await Promise.race([ngu(ms), choVe]);
+        if (voVe) { // khách về: thử phần thiếu một lần ngắn rồi thôi, không giữ booth
+            if (conThieu()) await Promise.race([taiThieu(), ngu(VE_TAI_BU_MS)]);
+            break;
+        }
+        if (conThieu()) await taiThieu();
+        await thuGui();
+    }
+    return dau() === daGui;
 }

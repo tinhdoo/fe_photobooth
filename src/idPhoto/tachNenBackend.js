@@ -10,6 +10,7 @@
 import axios from 'axios';
 import { API_URL } from '../config/api';
 import { segmentPerson } from '../faceFilter/engine/personSegmenter';
+import { nenCanvas } from '../utils/nenCanvas';
 
 const BUOC = [
     { model: 'birefnet512', han: 30000, nhan: 'Đang tách nền bằng AI (khoảng 10–20 giây)…' },
@@ -49,7 +50,8 @@ export function napTruocTachNen() {
 }
 
 async function alphaTuBackend(src, w, h, model, han) {
-    const blob = await new Promise((ok, loi) => src.toBlob((b) => (b ? ok(b) : loi(new Error('không xuất được ảnh'))), 'image/jpeg', 0.95));
+    const { blob } = await nenCanvas(src, 'image/jpeg', 0.95);
+    if (!blob) throw new Error('không xuất được ảnh');
     const fd = new FormData();
     fd.append('file', blob, 'anhthe.jpg');
     fd.append('model', model);

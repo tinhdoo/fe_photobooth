@@ -5,7 +5,9 @@ import { CameraService } from '../../services/CameraService';
 import { Camera } from 'lucide-react';
 import { FirebaseService } from '../../services/FirebaseService';
 import { demSuKien, ghiLoi, ghiThoiGian } from '../../utils/doMuot';
-import { latGuongAnhKemXem } from '../../utils/latAnh';
+import { latGuongAnh } from '../../utils/latAnh';
+import { nenCanvas } from '../../utils/nenCanvas';
+import { banNho, CANH_O, CANH_XEM, thuHoiAnh } from '../../utils/banNho';
 import { guiLenhMayAnh } from '../../utils/lenhMayAnh';
 import { NhanRemote } from '../remote/BoothRemote';
 import { guiRemote, ngheRemote, useKetNoiRemote } from '../../remote/remoteBooth';
@@ -16,10 +18,6 @@ import { guiRemote, ngheRemote, useKetNoiRemote } from '../../remote/remoteBooth
 const CHO_BAM_MAX_S = 15;
 const CHO_KHI_MAT_S = 5;
 const QUAY_LAI_SAU_MS = 6000; // motion: đang chờ bấm lâu thì quay lại từ đầu (clip ≤ 6 s; bấm ngay sau lúc quay lại thì clip ngắn — chấp nhận, đỡ tốn CPU hơn 2 bộ quay)
-// Màn Chụp chỉ hiện bản nhỏ của ảnh vừa chụp (ảnh Canon 24 MP hiện thẳng làm khựng 200-400 ms mỗi tấm, 9 ô dưới
-// mỗi ô giải mã nguyên 24 MP). Ảnh gốc cỡ đầy đủ vẫn đi tiếp xuống Chọn ảnh / in / album.
-const CANH_XEM = 1920;
-const CANH_O = 320;
 const CHO_HINH_MOI_MS = 4000;  // chờ live view chạy lại sau lần chụp trước, quá thì vẫn mở nút
 const THU_LAI_BAN_LAN = 3;     // máy báo bận thì thử lại tối đa 3 lần...
 const THU_LAI_BAN_MS = 800;    // ...cách nhau 0,8 s (mỗi lần middleware còn tốn thêm ~0,7 s)
@@ -36,14 +34,12 @@ const releaseReplacedPhoto = (oldPhoto, newPhotos) => {
     const vidOf = (p) => (p && typeof p === 'object' ? p.videoUrl : null);
     const stillUsed = (u) => newPhotos.some((p) => urlOf(p) === u || vidOf(p) === u);
     [urlOf(oldPhoto), vidOf(oldPhoto)].forEach((u) => {
-        if (typeof u === 'string' && u.startsWith('blob:') && !stillUsed(u)) {
-            try { URL.revokeObjectURL(u); } catch { /* ignore */ }
-        }
+        if (u && !stillUsed(u)) thuHoiAnh(u);
     });
 };
 
 const Capture = () => {
-    const { nextStep, sessionData, updateSessionData, timeLeft, isSessionActive, timedOut, configs, themGioChang } = useWorkflow();
+    const { nextStep, sessionData, updateSessionData, dongHo, isSessionActive, timedOut, configs, themGioChang } = useWorkflow();
     // HẾT GIỜ chặng Chụp: trước đây sang bước NGAY, tấm đang chờ /capture (khách vừa tạo dáng) về muộn bị vứt; máy ảnh hỏng
     // cả chặng (0 ảnh) thì khách đã trả tiền nhận tờ in khung trống. Giờ: lệnh chụp đang chạy thì chờ nó xong rồi mới đi;
     // không có tấm nào thì đứng lại báo nhân viên (khongCoAnh) + nút thử chụp lại có thêm giờ.
@@ -60,7 +56,6 @@ const Capture = () => {
     const [isShooting, setIsShooting] = useState(false);
     const [flash, setFlash] = useState(false);
     const [latestPhoto, setLatestPhoto] = useState(null);
-    const xemRef = useRef(new Map()); // url ảnh gốc -> { xem, o }: bản nhỏ chỉ dùng trên màn Chụp, rời màn là thu hồi
     const isRetakeMode = sessionData.retakeIndex !== undefined && sessionData.retakeIndex !== null;
 
     // Chụp lại chỉ làm từ bước Review (sessionData.retakeIndex). Bản cũ có sẵn xử lý "chạm ô ảnh nhỏ để chụp lại
@@ -144,8 +139,6 @@ const Capture = () => {
     const nhipChoRef = useRef(null);
     const batDauQuayRef = useRef(0);
     const quayLaiRef = useRef(null);              // promise đang quay lại motion (chờ xong mới dừng hẳn)
-    const timeLeftRef = useRef(timeLeft);
-    timeLeftRef.current = timeLeft;
 
     useEffect(() => {
         shutterAudioRef.current = new Audio('/shutter.mp3');
@@ -163,12 +156,9 @@ const Capture = () => {
         // là đứng im, không đếm ngược tấm kế. Build production không double-invoke nên máy ngoài
         // quầy không dính, chỉ dính khi chạy npm run dev.
         mountedRef.current = true;
-        const previewCache = xemRef.current;
         const liveImage = liveViewVisibleRef.current;
         return () => {
             mountedRef.current = false; // chặn các advance/countdown hẹn giờ chạy sau khi rời bước
-            previewCache.forEach((v) => { try { URL.revokeObjectURL(v.xem); if (v.o) URL.revokeObjectURL(v.o); } catch { /* bỏ qua */ } });
-            previewCache.clear();
             // Gán 1 ảnh GIF 1x1 (data URI) buộc trình duyệt HỦY ngay luồng MJPEG đang stream.
             // Set src='' với MJPEG nhiều khi không ngắt kết nối -> tích tụ tới trần ~6/host -> đơ.
             const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
@@ -530,6 +520,9 @@ const Capture = () => {
         // đen/máy chưa ra hình (nguyên nhân "vào là chụp rồi kẹt"). Webcam/hotfolder không dùng cờ này.
         const canonNeedsFrame = cameraMode === 'canon' && !hasLiveFrame;
 
+        // Đã hết giờ (màn "gọi nhân viên" đang hiện) mà máy ảnh vừa lên hình lại: không tự chụp một tấm rồi in luôn, chờ khách bấm
+        // "Thử chụp lại" (nút đó cộng thêm giờ).
+        if (hetGioRef.current || daSangRef.current) return;
         if (cameraReady && !canonNeedsFrame && (needsRetake || needsMorePhotos)) {
             batDauLuotRef.current();
         }
@@ -576,7 +569,7 @@ const Capture = () => {
     const vaoChoBam = () => {
         // Đủ giờ cho các ảnh còn lại (mỗi ảnh ~ đếm ngược + 5 s chụp/xem) rồi mới cho chờ; thiếu thì đếm ngược luôn.
         const conAnh = isRetakeMode ? 1 : Math.max(1, TOTAL_PHOTOS - photosTaken.length);
-        const du = timeLeftRef.current - conAnh * (getEffectiveCountdown() + 5);
+        const du = dongHo.conLai() - conAnh * (getEffectiveCountdown() + 5);
         const han = Math.min(CHO_BAM_MAX_S, du);
         if (!(han > 3)) { startCountdown(); return; }
         shootingRef.current = false;
@@ -646,11 +639,15 @@ const Capture = () => {
             anhHienTai: isRetakeMode ? sessionData.retakeIndex + 1 : Math.min(photosTaken.length + 1, TOTAL_PHOTOS),
             demNguoc: countdown || 0,
             tuChupSau: choBam ? tuChupSau : null,
-            conLai: timeLeftRef.current,
+            conLai: dongHo.conLai(),
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [trangThaiRemote, countdown, tuChupSau, photosTaken.length, TOTAL_PHOTOS]);
-    useEffect(() => { guiRemote({ conLai: timeLeft }, { im: true }); }, [timeLeft]);
+    useEffect(() => {
+        const gui = () => guiRemote({ conLai: dongHo.conLai() }, { im: true });
+        gui();
+        return dongHo.theoDoi(gui);
+    }, [dongHo]);
 
     // Đếm về 0 chỉ chụp MỘT lần: countdown giữ 0 sau khi chụp, effect chạy lại vì configs.countdown đổi (đồng bộ cài
     // đặt realtime) thì trước đây chụp thêm một tấm ngoài ý muốn.
@@ -833,12 +830,7 @@ const Capture = () => {
                     let finalUrl = url;
                     try {
                         const batDauLat = performance.now();
-                        const lat = await latGuongAnhKemXem(url, [CANH_XEM, CANH_O]);
-                        finalUrl = lat.url;
-                        if (lat.xem[CANH_XEM]) {
-                            if (mountedRef.current) xemRef.current.set(finalUrl, { xem: lat.xem[CANH_XEM], o: lat.xem[CANH_O] });
-                            else Object.values(lat.xem).forEach((u) => URL.revokeObjectURL(u));
-                        }
+                        finalUrl = await latGuongAnh(url);
                         ghiThoiGian('lat_anh', performance.now() - batDauLat);
                         console.log("📷 [Capture] Mirrored Canon Photo:", finalUrl);
                     } catch (mirrorError) {
@@ -848,13 +840,13 @@ const Capture = () => {
                     // Đã rời bước chụp trong lúc chờ (hết giờ phiên -> tự sang Review/Edit): ảnh về MUỘN
                     // không được ghi vào phiên nữa — trước 0.0.22 nó ghi đè danh sách ảnh lúc Edit đang
                     // ghép/in -> ảnh in và ảnh tải lên lệch nhau.
-                    if (!mountedRef.current) return;
+                    if (!mountedRef.current) { thuHoiAnh(finalUrl); return; }
 
                     // Lưu dạng object {url, videoUrl} để motion chảy xuống bước Edit/upload
                     const canonPhoto = { id: crypto.randomUUID(), url: finalUrl, videoUrl };
 
                     const count = applyCapture(canonPhoto);
-                    setLatestPhoto(xemRef.current.get(finalUrl)?.xem || finalUrl);
+                    setLatestPhoto(banNho(finalUrl, CANH_XEM));
                     ghiThoiGian('chup', performance.now() - batDauChup);
 
                     // Poll /frame tự cập nhật lại khi live view resume sau /capture -> KHÔNG cần đóng/
@@ -911,21 +903,16 @@ const Capture = () => {
                     let finalUrl = url;
                     try {
                         const batDauLat = performance.now();
-                        const lat = await latGuongAnhKemXem(url, [CANH_XEM, CANH_O]);
-                        finalUrl = lat.url;
-                        if (lat.xem[CANH_XEM]) {
-                            if (mountedRef.current) xemRef.current.set(finalUrl, { xem: lat.xem[CANH_XEM], o: lat.xem[CANH_O] });
-                            else Object.values(lat.xem).forEach((u) => URL.revokeObjectURL(u));
-                        }
+                        finalUrl = await latGuongAnh(url);
                         ghiThoiGian('lat_anh', performance.now() - batDauLat);
                         console.log("🔥 [Capture] Mirrored Hot Folder Photo:", finalUrl);
                     } catch (mirrorError) {
                         console.error("Failed to mirror Hot Folder photo, using original:", mirrorError);
                     }
 
-                    if (!mountedRef.current) return; // đã rời bước chụp: bỏ ảnh về muộn (như Canon)
+                    if (!mountedRef.current) { thuHoiAnh(finalUrl); return; } // đã rời bước chụp: bỏ ảnh về muộn (như Canon)
                     const count = applyCapture(finalUrl);
-                    setLatestPhoto(xemRef.current.get(finalUrl)?.xem || finalUrl);
+                    setLatestPhoto(banNho(finalUrl, CANH_XEM));
                     ghiThoiGian('chup', performance.now() - batDauChup);
 
                     scheduleAdvance(count);
@@ -969,9 +956,7 @@ const Capture = () => {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
             // Convert to blob
-            const photoBlob = await new Promise(resolve =>
-                canvas.toBlob(resolve, 'image/jpeg', 0.9)
-            );
+            const { blob: photoBlob } = await nenCanvas(canvas, 'image/jpeg', 0.9);
 
             // Stop Motion Recording
             let videoUrl = null;
@@ -1196,7 +1181,7 @@ const Capture = () => {
                                         <motion.img
                                             initial={{ opacity: 0 }}
                                             animate={{ opacity: 1 }}
-                                            src={(() => { const u = typeof photoUrl === 'object' ? photoUrl.url : photoUrl; return xemRef.current.get(u)?.o || u; })()}
+                                            src={banNho(typeof photoUrl === 'object' ? photoUrl.url : photoUrl, CANH_O)}
                                             className="w-full h-full object-cover"
                                         />
                                     ) : (

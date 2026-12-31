@@ -49,7 +49,9 @@ test('durable revenue replay reuses the payment key once',async()=>{
     assert.equal(sent[0].session_id,'A');
 });
 test('failed, unconfirmed or foreign jobs cannot count as accepted',()=>{
-    for(const status of ['review','waiting','failed',undefined]) assert.throws(()=>requireJob({status,session_uuid:'A'},'A'));
+    for(const status of ['failed',undefined]) assert.throws(()=>requireJob({status,session_uuid:'A'},'A'));
+    // Lệnh đang chờ máy in / chờ đối soát: backend đã nhận, khách phải sang được màn mã QR.
+    for(const status of ['sent','pending','waiting','review']) requireJob({status,session_uuid:'A'},'A');
     assert.ok(!acceptedJob({status:'sent',session_uuid:'B'},'A'));
     assert.ok(acceptedJob({status:'sent',session_uuid:'A'},'A'));
 });

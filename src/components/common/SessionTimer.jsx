@@ -1,9 +1,10 @@
-import { useWorkflow, TEN_CHANG } from '../../context/WorkflowContext';
+import { useGioConLai, useWorkflow, TEN_CHANG } from '../../context/WorkflowContext';
 import { Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 const SessionTimer = () => {
-    const { timeLeft, isSessionActive, currentStep, changHienTai } = useWorkflow();
+    const { isSessionActive, currentStep, changHienTai } = useWorkflow();
+    const timeLeft = useGioConLai();
 
     // Only show timer in active steps (Capture, Review, Edit)
     // Step 4 = Capture, 5 = Review, 6 = Edit. Chỉnh ảnh (5.5) tự hiện giờ của chặng trong bố cục của nó.
@@ -28,7 +29,7 @@ const SessionTimer = () => {
                     ${isCritical
                         ? 'bg-red-50 border-red-200 text-red-600 animate-pulse'
                         : 'bg-white/90 border-[#A8B5A0]/30 text-[#52796f]'}
-                    backdrop-blur-sm font-serif font-bold transition-colors duration-300
+                    font-serif font-bold transition-colors duration-300
                 `}
             >
                 <Clock size={20} className={isCritical ? 'animate-bounce' : ''} />

@@ -1175,7 +1175,7 @@ const Payment = ({ inThem = null } = {}) => {
                 type="button"
                 onClick={goBack}
                 disabled={method === 'cash' && billPending?.status === 'dang_nhan'}
-                className="absolute left-6 top-6 z-10 flex items-center gap-2 rounded-full bg-white/80 px-6 py-3 font-bold shadow-sm backdrop-blur disabled:opacity-40"
+                className="absolute left-6 top-6 z-10 flex items-center gap-2 rounded-full bg-white/90 px-6 py-3 font-bold shadow-sm disabled:opacity-40"
                 style={{ color: primaryTextColor }}
             >
                 <ArrowLeft size={24} />
@@ -1187,7 +1187,7 @@ const Payment = ({ inThem = null } = {}) => {
             </div>
 
             {xacNhanRoi && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70">
                     <div className="mx-4 w-full max-w-md rounded-3xl bg-white/95 p-8 text-center shadow-2xl">
                         <h3 className="mb-4 text-2xl font-bold" style={{ color: secondaryTextColor }}>
                             {cashInserted > 0 ? `Bạn đã nhét ${formatVnd(cashInserted)}` : 'Bạn đã mở mã chuyển khoản'}
@@ -1247,7 +1247,7 @@ const Payment = ({ inThem = null } = {}) => {
                 </div>
             )}
             {errorModal.show && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70">
                     <div className="mx-4 w-full max-w-md rounded-3xl border border-red-200 bg-white/95 p-8 shadow-2xl">
                         <div className="text-center">
                             <div className="mb-4 text-6xl text-red-500">!</div>

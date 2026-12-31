@@ -9,7 +9,7 @@ import { bang, kho, tuyChinh, lamMoi, goi } from './gia/supabase.mjs';
 const goc = path.resolve(process.env.API_GOC || '.');
 const nap = (p) => import(pathToFileURL(path.join(goc, p)).href);
 const { signToken } = await nap('lib/auth.js');
-const admin = { authorization: `Bearer ${signToken({ u: 'sep', r: 'admin' })}` };
+const admin = { authorization: `Bearer ${signToken({ u: 'sep', r: 'admin', mk: 'mk-sep' })}` };
 const [config, frames, webhook, orders, codes, revenue, sessions] = (await Promise.all(
     ['config', 'frames', 'sepay-webhook', 'sepay-orders', 'codes', 'revenue', 'sessions'].map((t) => nap(`api/${t}.js`)),
 )).map((m) => m.default);
@@ -18,6 +18,8 @@ const { docLuot, chotLuot } = await nap('lib/rateLimit.js');
 const im = console.log; console.log = () => {};
 test.after(() => { console.log = im; });
 beforeEach(lamMoi);
+// Test nào cần R2 thì tự đặt: sót lại là lần dọn ảnh ở test sau gọi ra mạng thật.
+beforeEach(() => Object.keys(process.env).filter((k) => k.startsWith('R2_')).forEach((k) => { delete process.env[k]; }));
 const luc = (phut) => new Date(Date.now() + phut * 60000).toISOString();
 const app = () => bang.app_configs.find((r) => r.key === 'app').config;
 const datApp = (c) => { bang.app_configs = [{ key: 'app', config: c, updated_at: luc(-60) }]; };
@@ -334,6 +336,7 @@ test('dọn ảnh bị cắt giữa chừng: phần đã xoá được đánh d�
     const that = globalThis.fetch; const gioThat = Date.now; let troi = 0; let goiR2 = 0;
     globalThis.fetch = (u, o) => {
         if (!String(u).includes('r2.cloudflarestorage.com')) return that(u, o);
+        if (o?.method === 'GET') return Promise.resolve(new Response('<ListBucketResult></ListBucketResult>')); // quét ảnh mồ côi
         goiR2 += 1; troi += 1000; // mỗi lần xoá "mất" 1 giây
         return Promise.resolve(new Response('', { status: 200 }));
     };
@@ -358,6 +361,7 @@ test('dọn ảnh R2: xoá hỏng thì lần sau xoá lại, xong mới đánh d
     let loi = true; const xoa = [];
     globalThis.fetch = (u, o) => {
         if (!String(u).includes('r2.cloudflarestorage.com')) return that(u, o);
+        if (o?.method === 'GET') return Promise.resolve(new Response('<ListBucketResult></ListBucketResult>')); // quét ảnh mồ côi
         const ok = !(loi && String(u).endsWith('/1.jpg')); if (ok) xoa.push(String(u).split('/').pop());
         return Promise.resolve(new Response('', { status: ok ? 200 : 500 }));
     };
@@ -447,8 +451,9 @@ test('cộng dấu: database lỗi một nhịp vẫn cộng đúng một dấu;
     }
     datThe(); tuyChinh.loiBang = (t, m) => t === 'loyalty_cards' && m === 'PATCH';
     assert.notEqual((await cong()).status, 200);
-    assert.deepEqual([bang.loyalty_cards[0].stamps, bang.loyalty_log.length], [4, 0]);
+    assert.deepEqual([bang.loyalty_cards[0].stamps, bang.loyalty_log.length], [4, 1]); // không rõ đã ghi chưa -> giữ nhật ký
     tuyChinh.loiBang = null;
+    bang.loyalty_log[0].created_at = luc(-1);
     assert.equal((await cong()).status, 200);
     assert.equal(bang.loyalty_cards[0].stamps, 5);
 });
@@ -589,4 +594,145 @@ test('bản sao cấu hình trong storage hỏng: giá đã lưu vào database t
     tuyChinh.loiKho = (viec) => viec === 'ghi';
     assert.equal((await lang(() => goi(config, { body: { price: 70000 }, headers: admin }))).status, 200);
     assert.equal(app().price, 70000);
+});
+
+// ---------------------------------------------------------------- rà soát đợt 3 (22/12)
+test('tích điểm: ghi dấu mất phản hồi rồi mất luôn kết nối, bấm lại không đóng hai dấu; chưa đóng thì được đóng nốt', async () => {
+    const cong = () => lang(() => goi(codes, { body: { action: 'td-cong', phone: '0905123456', session_id: 'luot-0001' } }).catch((e) => ({ status: 500, loi: e.message })));
+    for (const daGhi of [true, false]) {
+        bang.loyalty_cards = [{ phone: '0905123456', stamps: 4, pin_hash: 'x', updated_at: luc(-9), last_stamp_at: luc(-9) }];
+        bang.loyalty_log = [];
+        bang.photo_sessions = [{ id: 1, uuid: 'luot-0001', amount: 60000, payment_method: 'cash', meta_data: {}, created_at: luc(-1) }];
+        let hong = false;
+        tuyChinh.matPhanHoi = (t, m) => { if (daGhi && t === 'loyalty_cards' && m === 'PATCH') { hong = true; return true; } return false; };
+        tuyChinh.loiBang = (t, m) => (t === 'loyalty_cards' && (hong || (!daGhi && m === 'PATCH')));
+        assert.notEqual((await cong()).status, 200);
+        tuyChinh.matPhanHoi = null; tuyChinh.loiBang = null;
+        assert.deepEqual([bang.loyalty_cards[0].stamps, bang.loyalty_log.length], [daGhi ? 5 : 4, 1]);
+        if (!daGhi) {
+            assert.equal((await cong()).body.thu_lai, true); // vừa ghi xong: lần trước có thể còn đang chạy
+            bang.loyalty_log[0].created_at = luc(-1);
+        }
+        assert.equal((await cong()).status, 200);
+        assert.equal(bang.loyalty_cards[0].stamps, 5, String(daGhi));
+        assert.equal((await cong()).body.da_cong_truoc, true);
+        assert.equal(bang.loyalty_cards[0].stamps, 5, String(daGhi));
+    }
+});
+
+test('PIN nhân viên: đổi trên trang quản lý, booth hỏi được đúng / sai, không ai đọc được PIN', async () => {
+    datApp({ price: 70000, staff_pin: 'lo', mode_switch_password: 'lo' });
+    const doi = (pin, h = admin) => goi(config, { body: { staff_pin_moi: pin }, headers: h });
+    assert.equal((await doi('4821', {})).status, 401);
+    for (const sai of ['12', 'abcd', '123456789', '']) assert.equal((await doi(sai)).status, 400, sai);
+    assert.equal(app().pin_nv, undefined);
+    assert.equal((await doi('4821')).status, 200);
+    assert.match(app().pin_nv, /^[\w-]{24}:4$/);
+    assert.ok(!JSON.stringify(app()).includes('4821'));
+    const v = app().pin_nv;
+    await goi(config, { body: { pin_nv: 'gia:4', countdown: 6 }, headers: admin });
+    assert.equal(app().pin_nv, v);
+    const cong = (await goi(config, { method: 'GET' })).body;
+    assert.equal(cong.pin_nv, v);
+    assert.equal(cong.staff_pin, undefined);
+    assert.equal(cong.mode_switch_password, undefined);
+    const hoi = (pin, may = 'P1') => goi(config, { body: { action: 'kiem_pin', pin, device_id: may } });
+    assert.deepEqual((await hoi('4821')).body, { dung: true, v });
+    for (let i = 0; i < 9; i += 1) assert.equal((await hoi(`${1000 + i}`)).body.dung, false);
+    await hoi('0000');
+    assert.equal((await hoi('4821')).status, 429);
+    assert.deepEqual((await hoi('4821', 'P2')).body, { dung: true, v }); // máy khác cùng mạng không bị khoá lây
+    for (let i = 0; i < 30; i += 1) await hoi('0000', `bia-${i}`);
+    assert.equal((await hoi('4821', 'P3')).status, 429); // bịa mã máy để dò: chặn theo mạng
+});
+
+test('booth đã ẩn hiện lại được; danh sách đang ẩn trả về trang Doanh thu', async () => {
+    datApp({ price: 70000 });
+    const lam = (action) => goi(revenue, { body: { action, device_id: 'P9' }, headers: admin });
+    await lam('hide_booth');
+    assert.deepEqual((await goi(revenue, { method: 'GET', headers: admin })).body.hiddenBooths, ['P9']);
+    await lam('unhide_booth');
+    assert.deepEqual(app().hidden_booths, []);
+});
+
+test('đổi mật khẩu tài khoản chủ (ADMIN_PASSWORD): máy đang đăng nhập phải đăng nhập lại', async () => {
+    datApp({ price: 70000 });
+    const xem = (h) => goi(revenue, { method: 'GET', headers: h }).then((r) => r.status);
+    assert.equal(await xem(admin), 200);
+    assert.equal(await xem({ authorization: `Bearer ${signToken({ u: 'sep', r: 'admin', t: 'A', p: 1 })}` }), 401); // token cũ, không mang dấu
+    process.env.ADMIN_PASSWORD = 'mat-khau-moi';
+    try { assert.equal(await xem(admin), 401); } finally { process.env.ADMIN_PASSWORD = 'mk-sep'; }
+});
+
+test('thứ tự khung: tên có dấu / ngoặc vẫn đứng đúng chỗ đã xếp', async () => {
+    const dat = (ten) => { kho.set(`tomato/frames/strip_4/${ten}`, { buf: Buffer.from('x'), luc: luc(-9) }); };
+    ['a.png', 'Khung (1).png', 'z.png'].forEach(dat);
+    const xem = async () => (await goi(frames, { method: 'GET', query: { layout: 'strip_4', tat_ca: '1' }, headers: admin })).body.map((f) => f.name);
+    await goi(frames, { body: { names: ['z.png', 'Khung (1).png', 'a.png'] }, query: { layout: 'strip_4', resource: 'order' }, headers: admin });
+    assert.deepEqual(await xem(), ['z.png', 'Khung (1).png', 'a.png']);
+});
+
+test('lệnh in thêm không được tính là tấm gốc đã in', async () => {
+    const { coLenhGoc } = await nap('src/utils/printGuard.js');
+    const j = (uuid, status) => ({ session_uuid: 'L', uuid, status });
+    assert.equal(coLenhGoc([j('L', 'failed'), j('it-1', 'sent')], 'L'), false);
+    assert.equal(coLenhGoc([j('it-1', 'sent'), j('L', 'pending')], 'L'), true);
+});
+
+test('xoá doanh thu quá nhiều ảnh cho một lần chạy: dừng đúng lúc, bấm lại thì làm tiếp', async () => {
+    Object.assign(process.env, { R2_ACCOUNT_ID: 'tk', R2_ACCESS_KEY_ID: 'a', R2_SECRET_ACCESS_KEY: 'b', R2_PHOTOS_BUCKET: 'anh', R2_PHOTOS_PUBLIC_URL: 'https://r2.test', PHOTO_STORAGE: 'r2' });
+    const goc = globalThis.fetch; const gio = Date.now; let daXoa = 0;
+    globalThis.fetch = (u, o) => {
+        if (!String(u).includes('r2.cloudflarestorage.com')) return goc(u, o);
+        daXoa += 1;
+        if (daXoa === 40) Date.now = () => gio() + 50000;
+        return Promise.resolve(new Response(null, { status: 204 }));
+    };
+    try {
+        bang.staff_accounts = [nv('chu', 'admin', 'matkhau1')];
+        const chu = await vao('chu', 'matkhau1');
+        bang.photo_sessions = Array.from({ length: 90 }, (_, i) => ({ id: crypto.randomUUID(), uuid: `u${i}`, status: 'active', composite_public_id: `r2:booth/2026-12-22/${i}.jpg`, photos: [], meta_data: {}, created_at: luc(-9) }));
+        const xoa = () => lang(() => goi(revenue, { body: { action: 'reset', password: 'matkhau1' }, headers: chu }));
+        const kq = await xoa();
+        assert.equal(kq.status, 500);
+        assert.match(kq.body.error, /40\/90/);
+        assert.deepEqual([bang.photo_sessions.length, bang.photo_sessions.filter((s) => s.status === 'expired').length], [90, 40]);
+        Date.now = gio;
+        assert.equal((await xoa()).status, 200);
+        assert.deepEqual([bang.photo_sessions.length, daXoa], [0, 90]);
+    } finally { globalThis.fetch = goc; Date.now = gio; ['R2_ACCOUNT_ID', 'PHOTO_STORAGE'].forEach((k) => delete process.env[k]); }
+});
+
+test('ảnh mồ côi trên R2: chỉ xoá ảnh quá 3 ngày, đi hết các trang, dừng đúng lúc hết giờ', async () => {
+    const { quetR2MoCoi } = await nap('api/sessions.js');
+    const ngay = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+    Object.assign(process.env, { R2_ACCOUNT_ID: 'a', R2_ACCESS_KEY_ID: 'b', R2_SECRET_ACCESS_KEY: 'c', R2_PHOTOS_BUCKET: 'd', R2_PHOTOS_PUBLIC_URL: 'https://r2' });
+    const dung = () => new Set([
+        ...Array.from({ length: 1200 }, (_, i) => `booth/${ngay(20)}/${String(i).padStart(5, '0')}.jpg`),
+        `booth/${ngay(4)}/a&b.jpg`, `booth/${ngay(3)}/giu.jpg`, `booth/${ngay(1)}/giu.jpg`, `booth/${ngay(0)}/giu.jpg`,
+    ]);
+    let r2 = dung(); const that = globalThis.fetch;
+    globalThis.fetch = async (u, o) => {
+        const url = new URL(u);
+        if (!url.hostname.endsWith('r2.cloudflarestorage.com')) return that(u, o);
+        if (o.method === 'DELETE') { r2.delete(decodeURIComponent(url.pathname).slice('/d/'.length)); return new Response(null, { status: 204 }); }
+        const sau = url.searchParams.get('start-after') || '';
+        const ds = [...r2].sort().filter((k) => k.startsWith(url.searchParams.get('prefix')) && k > sau).slice(0, 1000);
+        return new Response(`<ListBucketResult>${ds.map((k) => `<Contents><Key>${k.replace('&', '&amp;')}</Key><Size>1</Size></Contents>`).join('')}</ListBucketResult>`);
+    };
+    try {
+        assert.equal(await quetR2MoCoi(Date.now(), Date.now() + 30000), 1201);
+        assert.deepEqual([...r2].map((k) => k.split('/')[1]), [ngay(3), ngay(1), ngay(0)]);
+        r2 = dung();
+        assert.equal(await quetR2MoCoi(Date.now(), Date.now() - 1), 0);
+        assert.equal(r2.size, 1204);
+    } finally { globalThis.fetch = that; }
+});
+
+test('bản sao cấu hình trên kho công khai không có dấu PIN', async () => {
+    datApp({ price: 70000, pin_nv: 'dau', hidden_booths: ['P9'] });
+    await goi(config, { body: { price: 80000 }, headers: admin });
+    const sao = JSON.parse(kho.get('tomato/config/app.json').buf.toString());
+    assert.deepEqual([sao.price, 'pin_nv' in sao, 'hidden_booths' in sao], [80000, false, false]);
+    assert.equal(app().pin_nv, 'dau');
 });

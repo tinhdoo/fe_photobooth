@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, Clock, Copy, Eye, Loader2, RotateCcw, Undo2, Users, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { useWorkflow } from '../../context/WorkflowContext';
+import { useGioConLai, useWorkflow } from '../../context/WorkflowContext';
 import {
     SLIDER_TABS, SWATCHES, EMPTY_EDIT, editFromPreset, sliderValue, colorValue, setEditValue, resetFace,
     isNeutral, editKey, editForOtherPhoto, addSpot, popSpot, clearSpots, MAX_SPOTS,
 } from '../../faceFilter/ai/photoEditState';
 import { facesForMatching, matchPeople } from '../../faceFilter/ai/matchPeople';
 import { ghiThoiGian, ghiThongTin } from '../../utils/doMuot';
+import { banNho, CANH_IN, CANH_O, henAnhGoc, thuHoiAnh } from '../../utils/banNho';
 
 // BƯỚC 5.5 — CHỈNH ẢNH. Nằm giữa Chọn ảnh (5) và Chỉnh sửa (6), chỉ có khi admin bật (photo_edit_enabled).
 // Khách chỉnh TỪNG ảnh: chọn kiểu có sẵn làm điểm khởi đầu rồi kéo thanh trượt; chỉnh chung cả ảnh hoặc chạm
-// vào một người để chỉnh riêng người đó; tab Xoá mụn thì chạm lên ảnh để đặt chấm. Xem trước ở cỡ nhỏ; ảnh gốc
-// chỉ làm một lần lúc bấm Tiếp tục (hoặc hết giờ của bước).
+// vào một người để chỉnh riêng người đó; tab Xoá mụn thì chạm lên ảnh để đặt chấm. Xem trước ở cỡ nhỏ; bản để in
+// chỉ làm một lần lúc bấm Tiếp tục (hoặc hết giờ của bước), bản cỡ gốc cho album làm sau khi in (banNho.js).
 // Mặt của mọi ảnh được dò ở nền rồi ghép người (matchPeople.js) -> "Người 2" là cùng một bạn trên mọi ảnh, và
 // "Áp kiểu này cho các ảnh khác" chép phần chỉnh riêng sang đúng bạn đó.
 // sessionData.photoEditState = { [url ảnh gốc]: edit (photoEditState.js) } — để quay lại không mất.
@@ -83,10 +84,27 @@ const RANGE_CSS = `
 .pe-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:30px;height:30px;border-radius:50%;background:#7B5E43;border:4px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.25)}
 `;
 
+const DongHoChang = () => {
+    const timeLeft = useGioConLai();
+    const mm = Math.floor(timeLeft / 60);
+    const ss = timeLeft % 60;
+    const critical = timeLeft < 30;
+    return (
+        <div
+            className={`fixed right-6 top-4 z-40 flex items-center gap-2 rounded-full border-2 px-4 py-1.5 font-bold shadow-lg ${
+                critical ? 'animate-pulse border-red-200 bg-red-50 text-red-600' : 'border-[#A8B5A0]/30 bg-white/90 text-[#52796f]'
+            }`}
+        >
+            <Clock size={18} />
+            <span className="text-lg tabular-nums">{String(mm).padStart(2, '0')}:{String(ss).padStart(2, '0')}</span>
+        </div>
+    );
+};
+
 const PhotoEdit = () => {
     // Giờ của bước = chặng "Chỉnh ảnh" của đồng hồ phiên (photo_edit_timeout + phần dư của Chụp / Chọn ảnh, xem
     // WorkflowContext). Trước 0.0.30 bước này có đồng hồ riêng và đồng hồ phiên đứng yên.
-    const { nextStep, prevStep, sessionData, updateSessionData, timedOut, timeLeft, configs } = useWorkflow();
+    const { nextStep, prevStep, sessionData, updateSessionData, timedOut, configs } = useWorkflow();
     const primaryTextColor = configs?.brand_text_primary || '#7B5E43';
     const secondaryTextColor = configs?.brand_text_secondary || '#5E6B78';
 
@@ -156,7 +174,7 @@ const PhotoEdit = () => {
         const cache = baseRef.current;
         if (!cache.has(url)) {
             const job = (async () => {
-                const img = await loadImage(url);
+                const img = await loadImage(banNho(url, PREVIEW_MAX));
                 const w = img.naturalWidth, h = img.naturalHeight;
                 const s = Math.min(1, PREVIEW_MAX / Math.max(w, h));
                 const base = document.createElement('canvas');
@@ -367,7 +385,7 @@ const PhotoEdit = () => {
         }
     };
 
-    // Làm ảnh gốc cho các ảnh có chỉnh rồi sang bước Chỉnh sửa. Ảnh nào lỗi / quá giờ thì giữ ảnh gốc — khách
+    // Làm bản để in cho các ảnh có chỉnh rồi sang bước Chỉnh sửa. Ảnh nào lỗi / quá giờ thì giữ ảnh gốc — khách
     // đã trả tiền, không được kẹt ở đây.
     const finish = useCallback(async () => {
         if (finishingRef.current) return;
@@ -378,6 +396,7 @@ const PhotoEdit = () => {
         const can = urls.filter((u) => !isNeutral(all[u]));
         setFinishing({ done: 0, total: can.length });
         await nhuong(30);
+        const tDau = performance.now();
         let treo = !engineRef.current;
         for (let i = 0; i < can.length; i += 1) {
             const url = can[i];
@@ -394,12 +413,15 @@ const PhotoEdit = () => {
                         if (e?.quaGio) throw e;
                         console.warn('[Chinh anh] Khong do duoc mat, chi lam mau + xoa mun:', e);
                     }
-                    const img = await withTimeout(loadImage(url), PHOTO_TIMEOUT_MS, 'Tải ảnh gốc');
+                    const { xuatAnhChinh } = engineRef.current;
+                    const anhIn = banNho(url, CANH_IN);
                     const tGoc = performance.now();
-                    const out = engineRef.current.renderEdit(img, faces, all[url], img.naturalWidth, img.naturalHeight);
-                    ghiThoiGian('ca_goc', performance.now() - tGoc);
-                    const outUrl = await withTimeout(engineRef.current.canvasToObjectUrl(out), PHOTO_TIMEOUT_MS, 'Nén ảnh');
-                    if (outUrl) next[url] = { key, url: outUrl };
+                    const outUrl = await withTimeout(xuatAnhChinh(anhIn, faces, all[url]), PHOTO_TIMEOUT_MS, 'Làm ảnh in');
+                    ghiThoiGian('ca_goc', performance.now() - tGoc); // từ 0.0.48: cả tải + vẽ + nén, không còn đứng màn hình
+                    if (outUrl) {
+                        next[url] = { key, url: outUrl };
+                        if (anhIn !== url) henAnhGoc(outUrl, () => xuatAnhChinh(url, faces, all[url], []));
+                    }
                 } catch (e) {
                     if (e?.quaGio) treo = true; // một ảnh quá giờ = đang kẹt -> các ảnh sau giữ ảnh gốc
                     console.error('[Chinh anh] Lam anh goc that bai, giu anh goc:', e);
@@ -408,11 +430,10 @@ const PhotoEdit = () => {
             setFinishing({ done: i + 1, total: can.length });
             await nhuong(30);
         }
+        if (can.length) ghiThoiGian('hoan_thien', performance.now() - tDau);
         // Ảnh đã chỉnh lần trước mà giờ bỏ / đổi -> giải phóng.
         Object.values(old).forEach((e) => {
-            if (e?.url && !Object.values(next).some((n) => n.url === e.url)) {
-                try { URL.revokeObjectURL(e.url); } catch { /* bỏ qua */ }
-            }
+            if (e?.url && !Object.values(next).some((n) => n.url === e.url)) thuHoiAnh(e.url);
         });
         updateSessionData('photoEditState', all);
         updateSessionData('photoEdits', next);
@@ -439,10 +460,6 @@ const PhotoEdit = () => {
     const showBoxes = !showOriginal && currentTab.scope === 'face' && faceCount > 0;
     const spots = edit.spots || [];
 
-    const mm = Math.floor(timeLeft / 60);
-    const ss = timeLeft % 60;
-    const critical = timeLeft < 30;
-
     return (
         <div
             className="relative flex h-screen w-full flex-col overflow-hidden bg-[#FFF8E7] bg-cover bg-center px-6 py-4 font-serif"
@@ -453,14 +470,7 @@ const PhotoEdit = () => {
                 <h2 className="text-3xl font-extrabold uppercase tracking-[0.1em]" style={{ color: primaryTextColor }}>Chỉnh ảnh</h2>
             </header>
 
-            <div
-                className={`fixed right-6 top-4 z-40 flex items-center gap-2 rounded-full border-2 px-4 py-1.5 font-bold shadow-lg backdrop-blur-sm ${
-                    critical ? 'animate-pulse border-red-200 bg-red-50 text-red-600' : 'border-[#A8B5A0]/30 bg-white/90 text-[#52796f]'
-                }`}
-            >
-                <Clock size={18} />
-                <span className="text-lg tabular-nums">{String(mm).padStart(2, '0')}:{String(ss).padStart(2, '0')}</span>
-            </div>
+            <DongHoChang />
 
             <main className="grid min-h-0 flex-1 grid-cols-[minmax(0,1.2fr)_minmax(440px,1fr)] gap-5">
                 {/* TRÁI: ảnh xem trước + chọn ảnh / chọn người */}
@@ -567,7 +577,7 @@ const PhotoEdit = () => {
                                             url === active ? 'border-[#7B5E43]' : 'border-transparent'
                                         }`}
                                     >
-                                        <img src={url} className="h-full w-full object-cover" alt={`Ảnh ${i + 1}`} />
+                                        <img src={banNho(url, CANH_O)} className="h-full w-full object-cover" alt={`Ảnh ${i + 1}`} />
                                         {!isNeutral(edits[url]) && <span className="absolute right-0.5 top-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#e63946]" />}
                                     </button>
                                 ))}
@@ -764,7 +774,7 @@ const PhotoEdit = () => {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: 8 }}
                         transition={{ duration: 0.2 }}
-                        className="pointer-events-none fixed bottom-24 left-1/2 z-50 flex w-max max-w-[80vw] -translate-x-1/2 items-center gap-3 rounded-2xl border-2 border-[#D5B895] bg-white/95 px-5 py-3 text-base font-bold shadow-[0_10px_30px_rgba(123,94,67,0.25)] backdrop-blur"
+                        className="pointer-events-none fixed bottom-24 left-1/2 z-50 flex w-max max-w-[80vw] -translate-x-1/2 items-center gap-3 rounded-2xl border-2 border-[#D5B895] bg-white/95 px-5 py-3 text-base font-bold shadow-[0_10px_30px_rgba(123,94,67,0.25)]"
                         style={{ color: primaryTextColor }}
                     >
                         {toast.loai === 'xong' ? <CheckCircle2 size={22} className="shrink-0 text-[#52796f]" />
@@ -776,7 +786,7 @@ const PhotoEdit = () => {
             </AnimatePresence>
 
             {finishing && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55">
                     <div className="rounded-3xl border-4 border-[#D8E0D5] bg-white px-12 py-10 text-center shadow-2xl">
                         <Loader2 size={48} className="mx-auto mb-4 animate-spin text-[#7B5E43]" />
                         <p className="text-xl font-extrabold text-[#4A5D4E]">Đang hoàn thiện ảnh…</p>

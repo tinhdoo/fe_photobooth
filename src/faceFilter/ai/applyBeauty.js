@@ -1,15 +1,16 @@
-// applyBeauty.js — áp 1 beauty preset (định nghĩa JSON) lên 1 ảnh, trả về objectURL ảnh kết quả.
-// Dùng cho bước Edit của booth (xử lý từng ảnh đã chọn).
+// applyBeauty.js — áp làm đẹp lên từng ảnh của khách: preset ở màn Khung & in, chỉnh từng người ở màn Chỉnh ảnh.
 
 import { getFaceLandmarker, MAX_FACES } from '../engine/faceLandmarkerClient.js';
-import { loadAsset } from '../engine/stickerRenderer.js';
+import { banNho, CANH_IN, CANH_LUOI, CANH_O, nhoBanBlob } from '../../utils/banNho.js';
+import { taoGoi } from '../../utils/goiWorker.js';
+import { nenCanvas } from '../../utils/nenCanvas.js';
+import { thuNho } from '../../utils/thuNho.js';
 import { buildFaceGeometry, selectFaces } from './geometry.js';
 import { renderAIFilter } from './aiPipeline.js';
-import { applyLookFaces, healSpots, maDoiTuong } from './lookStage.js';
-import { faceLook } from './photoEditState.js';
-import { buildSculptPrimitives, hasSculpt } from './sculpt.js';
-import { getWarpEngine } from './warpEngine.js';
 import { getLookGL } from './lookGL.js';
+import { renderEdit } from './renderEdit.js';
+
+export { renderEdit };
 
 /** Làm đẹp đang chạy bằng card đồ hoạ ('gpu') hay đã rơi về canvas CPU ('cpu') — để đo độ mượt từng máy. */
 export const duongVe = () => (getLookGL() ? 'gpu' : 'cpu');
@@ -20,29 +21,6 @@ export async function loadBeautyPresets() {
     if (!res.ok) throw new Error('Không tải được ai-filters.json');
     const data = await res.json();
     return (Array.isArray(data.filters) ? data.filters : []).filter((f) => f && f.category === 'Beauty');
-}
-
-/** Preset làm đẹp mặc định dùng kèm các filter chỉ-đổi-màu (Đen Trắng / Cổ Điển / Sepia). */
-export const DEFAULT_SKIN_PRESET_ID = 'natural';
-
-/**
- * Áp preset lên ảnh (URL) -> trả về CANVAS ở ĐỘ PHÂN GIẢI GỐC.
- * Trả canvas (không phải blob) để bên gọi còn xử lý tiếp — ví dụ đổi màu sang đen trắng —
- * mà KHÔNG phải nén JPEG rồi giải nén lại giữa chừng (vừa mất chất lượng vừa chậm).
- * Nếu không thấy mặt thì vẫn áp color grade toàn cục (engine tự xử lý).
- */
-export async function applyBeautyToCanvas(imageUrl, filter, { maxFaces = MAX_FACES } = {}) {
-    const img = await loadAsset(imageUrl);
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-
-    const landmarker = await getFaceLandmarker({ maxFaces });
-    const result = landmarker.detect(img);
-    const faces = selectFaces((result.faceLandmarks || [])
-        .map((lm) => buildFaceGeometry(lm, w / h))
-        .filter(Boolean));
-
-    return renderAIFilter({ image: img, faces, filter, width: w, height: h });
 }
 
 // --- Dùng cho bước Chỉnh ảnh (5.5): dò mặt MỘT lần, xem trước ở cỡ nhỏ, xuất ảnh gốc khi xong. ---
@@ -108,100 +86,69 @@ export async function detectFacesOn(source, { maxFaces = MAX_FACES } = {}) {
         .filter(Boolean));
 }
 
-/**
- * Vẽ trạng thái chỉnh (photoEditState.js: chung + từng người + màu + chấm xoá mụn) lên ảnh ở cỡ width x height
- * -> canvas mới. Thứ tự: xoá mụn -> làm đẹp/trang điểm/màu -> gương mặt (warp kéo theo lớp trang điểm đã vẽ,
- * mask làm đẹp khớp landmark gốc). Toạ độ chuẩn hoá nên cùng `faces` dùng được cho xem trước lẫn ảnh gốc.
- */
-export function renderEdit(source, faces, edit, width, height) {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    // Không dùng được card đồ hoạ (lookGL.js) -> làm đẹp bằng canvas, đọc/ghi điểm ảnh liên tục: để canvas ở CPU.
-    // Máy chỉ có card "phần mềm" mà để canvas ở card thì mỗi lần đọc lại qua SwiftShader (đo 17/11: chậm ~4 lần).
-    const ctx = canvas.getContext('2d', getLookGL() ? undefined : { willReadFrequently: true });
-    const spots = edit?.spots || [];
-    const draw = (c) => { c.drawImage(source, 0, 0, width, height); healSpots(c.canvas, spots); };
-    draw(ctx);
-    const looks = faces.map((_, i) => faceLook(edit, i));
-    // Nội dung canvas lúc này = ảnh nguồn + chấm xoá mụn -> khoá để dùng lại vùng mặt đã đọc khi chỉ kéo thanh trượt.
-    const probeKey = `${maDoiTuong(source)}|${JSON.stringify(spots)}`;
-    applyLookFaces(canvas, faces, looks, edit?.color || {}, { restore: draw, probeKey });
-    if (faces.length && hasSculpt(looks)) {
+/** canvas -> objectURL JPEG (null nếu trình duyệt không nén được). */
+export async function canvasToObjectUrl(canvas, quality = 0.95) {
+    const { blob } = await nenCanvas(canvas, 'image/jpeg', quality);
+    return blob && URL.createObjectURL(blob);
+}
+
+const taiAnh = (url) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Không tải được ảnh: ${url}`));
+    img.src = url;
+});
+
+const goiVe = taoGoi(() => new Worker(new URL('./veAnh.worker.js', import.meta.url), { type: 'module' }), 25000, 15000);
+let veHong = false; // worker hỏng một lần thì vẽ ở luồng giao diện tới lần tải lại trang, không chờ hết hạn lần nữa
+
+// Vẽ + nén một ảnh lớn trong worker: ở luồng giao diện mỗi ảnh làm màn hình đứng 0,4-1,8 s. Worker không chạy được thì vẽ bằng
+// `veTaiCho`. Trả objectURL JPEG, kèm bản nhỏ cỡ `xem` để màn hình hiện (banNho.js); null nếu không nén được.
+async function xuat(du, xem, veTaiCho) {
+    let kq = null;
+    if (!veHong) {
         try {
-            // Card yếu chứa được ít primitive mỗi lượt (có thể chỉ 4) -> chia theo mặt thành nhiều lượt, để không
-            // bỏ rơi âm thầm phần thừa (mất một bên hàm = mặt lệch). Mặt vượt sức chứa một lượt thì cắt nhỏ tiếp.
-            const per = faces.map((f, i) => buildSculptPrimitives([f], [looks[i]], width / height));
-            const cap = getWarpEngine().maxWarps;
-            let batch = [];
-            const flush = () => { if (batch.length) warpRegion(canvas, batch); batch = []; };
-            per.forEach((list) => {
-                if (list.length > cap) {
-                    flush();
-                    for (let i = 0; i < list.length; i += cap) warpRegion(canvas, list.slice(i, i + cap));
-                    return;
-                }
-                if (batch.length + list.length > cap) flush();
-                batch.push(...list);
-            });
-            flush();
+            kq = await goiVe({ ...du, xem });
         } catch (e) {
-            console.warn('[renderEdit] Không bóp mặt được (WebGL), giữ ảnh chưa bóp:', e);
+            veHong = !!e.workerHong;
+            console.warn('[applyBeauty] Vẽ trong worker lỗi, vẽ ở luồng giao diện:', e.message);
         }
     }
-    return canvas;
-}
-
-// Bóp mặt chỉ trên khung bao các vùng ảnh hưởng (ngoài các vòng tròn ảnh không đổi) rồi dán lại: ảnh 6000 px
-// không phải đẩy cả ảnh qua card đồ hoạ (cả ảnh ~1,5 s). Primitive đổi sang toạ độ của khung cắt.
-// Lỗi (kể cả mất ngữ cảnh WebGL giữa chừng) thì ném ra TRƯỚC khi dán -> ảnh giữ nguyên, không dính ô trống.
-function warpRegion(canvas, prims) {
-    if (!prims.length) return;
-    const W = canvas.width, H = canvas.height;
-    let x0 = W, y0 = H, x1 = 0, y1 = 0;
-    prims.forEach((p) => {
-        const r = p.radius * H + 2, x = p.cx * W, y = (1 - p.cy) * H;
-        x0 = Math.min(x0, x - r); y0 = Math.min(y0, y - r);
-        x1 = Math.max(x1, x + r); y1 = Math.max(y1, y + r);
-    });
-    x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
-    x1 = Math.min(W, Math.ceil(x1)); y1 = Math.min(H, Math.ceil(y1));
-    const cw = x1 - x0, ch = y1 - y0;
-    if (cw < 2 || ch < 2) return;
-    const crop = document.createElement('canvas');
-    crop.width = cw;
-    crop.height = ch;
-    crop.getContext('2d').drawImage(canvas, x0, y0, cw, ch, 0, 0, cw, ch);
-    const k = H / ch; // bán kính / vector kéo tính theo chiều cao ảnh -> theo chiều cao khung cắt
-    const local = prims.map((p) => ({
-        ...p,
-        cx: (p.cx * W - x0) / cw,
-        cy: 1 - ((1 - p.cy) * H - y0) / ch,
-        radius: p.radius * k,
-        dx: (p.dx || 0) * k,
-        dy: (p.dy || 0) * k,
-    }));
-    const eng = getWarpEngine();
-    const out = eng.render(crop, cw, ch, local);
-    if (eng.gl.isContextLost()) throw new Error('Mất ngữ cảnh WebGL khi bóp mặt');
-    canvas.getContext('2d').drawImage(out, 0, 0, cw, ch, x0, y0, cw, ch);
-}
-
-/** canvas -> objectURL JPEG (null nếu trình duyệt không nén được). */
-export function canvasToObjectUrl(canvas, quality = 0.95) {
-    return new Promise((resolve) => canvas.toBlob((b) => resolve(b ? URL.createObjectURL(b) : null), 'image/jpeg', quality));
-}
-
-/**
- * Áp preset lên ảnh (URL) -> objectURL JPEG ở ĐỘ PHÂN GIẢI GỐC.
- * `after` (tuỳ chọn): hàm (ctx, w, h) chạy TRÊN CÙNG canvas sau khi làm đẹp xong — dùng để
- * ghép filter đổi màu vào sau. Thứ tự này bắt buộc: tầng làm đẹp cần MÀU DA THẬT để đo và
- * chỉnh tông, nên phải chạy khi ảnh còn màu, rồi mới chuyển đen trắng/sepia.
- */
-export async function applyBeautyToImage(imageUrl, filter, { maxFaces = MAX_FACES, quality = 0.95, after = null } = {}) {
-    const canvas = await applyBeautyToCanvas(imageUrl, filter, { maxFaces });
-    if (typeof after === 'function') {
-        after(canvas.getContext('2d'), canvas.width, canvas.height);
+    if (!kq) {
+        const img = await taiAnh(du.url);
+        kq = await nenCanvas(veTaiCho(img, img.naturalWidth, img.naturalHeight), 'image/jpeg', 0.95, xem);
     }
-    return new Promise((resolve) => canvas.toBlob((b) => resolve(b ? URL.createObjectURL(b) : imageUrl), 'image/jpeg', quality));
+    if (!kq.blob) return null;
+    const url = URL.createObjectURL(kq.blob);
+    nhoBanBlob(url, kq.xem);
+    return url;
+}
+const XEM = [CANH_LUOI, CANH_O];
+
+/** Ảnh `url` chỉnh theo `edit` (photoEditState.js), ở đúng cỡ của file đó -> objectURL. */
+export const xuatAnhChinh = (url, faces, edit, xem = XEM) => xuat({ viec: 'chinh', url, faces, edit }, xem,
+    (img, w, h) => renderEdit(img, faces, edit, w, h));
+
+const matCuaAnh = new Map(); // url ảnh -> Promise<mặt>: đổi kiểu làm đẹp không phải dò lại
+function doMat(url) {
+    if (!matCuaAnh.has(url)) {
+        const viec = taiAnh(banNho(url, CANH_LUOI)).then((img) => detectFacesOn(img));
+        matCuaAnh.set(url, viec);
+        viec.catch(() => matCuaAnh.delete(url));
+    }
+    return matCuaAnh.get(url);
+}
+
+/** Làm đẹp một ảnh theo preset ở cỡ ghép in -> objectURL. Không thấy mặt nào thì chỉ áp màu của preset. */
+export async function lamDepBanIn(url, filter) {
+    const faces = await doMat(url);
+    return xuat({ viec: 'preset', url: banNho(url, CANH_IN), faces, filter }, XEM,
+        (image, width, height) => renderAIFilter({ image, faces, filter, width, height }));
+}
+
+/** Màu của một preset làm đẹp trên ảnh nhỏ (nút chọn kiểu): không dò mặt nên không phải nạp bộ nhận diện. */
+export async function mauPreset(url, filter, canh) {
+    const image = thuNho(await taiAnh(banNho(url, canh)), canh);
+    return canvasToObjectUrl(renderAIFilter({ image, faces: [], filter, width: image.width, height: image.height }), 0.85);
 }

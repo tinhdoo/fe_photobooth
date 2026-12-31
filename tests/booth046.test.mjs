@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 import { ghiNhanQR, ghiNhanMotPhan, cacKhoanQR, tongKet } from '../src/utils/chotLuot.js';
 import { luuLuotDangDo, xoaLuotDangDo } from '../src/utils/luotDangDo.js';
 import { khoaDaSua } from '../src/utils/suaCauHinh.js';
-import { thuLai, vuaGioiHan } from '../src/utils/guiAnh.js';
+import { thuLai, vuaGioiHan, taiDuAlbum } from '../src/utils/guiAnh.js';
 
 const mem = new Map();
 globalThis.localStorage = { setItem: (k, v) => mem.set(k, v), getItem: (k) => mem.get(k) ?? null, removeItem: (k) => mem.delete(k) };
@@ -99,4 +99,26 @@ test('thử lại: lỗi mạng thì thử, bị từ chối hẳn thì thôi, q
     assert.equal(await vuaGioiHan(nho), nho);
     const video = new Blob([new Uint8Array(5e6)], { type: 'video/webm' });
     assert.equal(await vuaGioiHan(video), video);
+});
+
+test('album: mạng rớt lâu hơn mấy lần thử đầu thì vẫn tải đủ ảnh; chỉ gửi khi có gì mới', async () => {
+    console.error = () => {};
+    const o = [null, null, null]; let mang = false; let vong = 0; const daGui = [];
+    const viec = (them = {}) => ({
+        taiThieu: async () => { vong += 1; if (vong === 3) mang = true; if (mang) o.forEach((x, i) => { o[i] ??= `u${i}`; }); },
+        conThieu: () => o.some((x) => !x),
+        dau: () => JSON.stringify(o),
+        gui: async () => { if (!mang) throw Error('mang'); daGui.push([...o]); },
+        cho: [1, 1, 1, 1, 1], ...them,
+    });
+    assert.equal(await taiDuAlbum(viec()), true);
+    assert.deepEqual([vong, daGui], [3, [['u0', 'u1', 'u2']]]);
+    // Mạng tốt ngay từ đầu: đúng một vòng, một lần gửi.
+    o.fill(null); vong = 0; mang = true; daGui.length = 0;
+    assert.equal(await taiDuAlbum(viec()), true);
+    assert.deepEqual([vong, daGui.length], [1, 1]);
+    // Ảnh lên hết mà gắn vào album mãi không được: báo false để resetSession gửi lần cuối.
+    o.fill(null); vong = 0;
+    assert.equal(await taiDuAlbum(viec({ gui: async () => { throw Error('500'); } })), false);
+    assert.equal(vong, 1); // không tải lại ảnh đã lên
 });

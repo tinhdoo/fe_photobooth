@@ -13,6 +13,8 @@
 
 // uOff/uScale: vẽ một MẢNH của ảnh (xuất theo mảnh vì trình duyệt tự thu nhỏ khung vẽ WebGL quá lớn —
 // đo được: xin 5799x6000 chỉ được 5662x5858 -> ảnh Canon gốc ra sai nếu vẽ một lần).
+import { taoCanvas } from './taoCanvas.js';
+
 const VERT = `
 attribute vec2 aPos;
 uniform vec2 uOff;
@@ -200,7 +202,7 @@ export function cardDoHoa(gl) {
 
 class LookGL {
     constructor() {
-        this.canvas = document.createElement('canvas');
+        this.canvas = taoCanvas(300, 150);
         const gl = this.canvas.getContext('webgl', {
             premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: false, depth: false, stencil: false,
         });

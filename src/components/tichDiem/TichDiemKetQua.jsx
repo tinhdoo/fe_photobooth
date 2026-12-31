@@ -70,7 +70,7 @@ const TichDiemKetQua = ({ maLuot, mau, onDong, onDaTich }) => {
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6">
             <div className="relative flex max-h-full w-full max-w-2xl flex-col items-center gap-5 overflow-y-auto rounded-3xl bg-white p-10 shadow-2xl">
                 <button type="button" onClick={onDong} className="absolute right-5 top-5 rounded-full bg-gray-100 p-3 active:scale-95" aria-label="Đóng">
                     <X size={26} />

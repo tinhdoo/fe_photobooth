@@ -274,7 +274,7 @@ const Result = () => {
                 <button
                     type="button"
                     onClick={() => setInThem(null)}
-                    className="absolute left-6 top-6 z-10 flex items-center gap-2 rounded-full bg-white/80 px-6 py-3 font-bold shadow-sm backdrop-blur active:scale-95"
+                    className="absolute left-6 top-6 z-10 flex items-center gap-2 rounded-full bg-white/90 px-6 py-3 font-bold shadow-sm active:scale-95"
                     style={{ color: primaryTextColor }}
                 >
                     <ArrowLeft size={24} />

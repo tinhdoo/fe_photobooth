@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
 import { AlertCircle, Download, Film, Image as ImageIcon } from 'lucide-react';
@@ -333,6 +333,8 @@ const ViewPage = () => {
     const [error, setError] = useState(null); // { title, message } | null
     const [downloading, setDownloading] = useState(false);
     const [anhThieu, setAnhThieu] = useState(0); // số ảnh chưa lưu được ở lần bấm gần nhất (album hết hạn sau 48 giờ, khách phải biết)
+    const [anhCho, setAnhCho] = useState(null); // ảnh đã tải xong, chờ khách chạm thêm một lần để mở bảng chia sẻ (điện thoại)
+    const ghepRef = useRef(null); // lần ghép 2 strip đang chạy -> Blob hoặc null
     const [errorDialog, setErrorDialog] = useState(null);
     const [motionVideo, setMotionVideo] = useState(null); // { blob, filename } sau khi tạo xong
     const [combined, setCombined] = useState(null); // { url, blob } — 2 strip GHÉP thành 1 ảnh (chỉ layout strip)
@@ -421,10 +423,11 @@ const ViewPage = () => {
     useEffect(() => {
         const src = session?.composite_url;
         setCombineFailed(false);
+        ghepRef.current = null;
         if (!src || !strip) { setCombined(null); return undefined; }
         let cancelled = false;
         let createdUrl = null;
-        (async () => {
+        ghepRef.current = (async () => {
             try {
                 const objUrl = await fetchAsObjectUrl(src);
                 const img = await waitForImage(objUrl);
@@ -443,12 +446,15 @@ const ViewPage = () => {
                 else ctx.drawImage(img, w, 0, w, h);
                 URL.revokeObjectURL(objUrl);
                 const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.95));
-                if (cancelled || !blob) return;
+                if (!blob) throw new Error('Không xuất được ảnh ghép');
+                if (cancelled) return null;
                 createdUrl = URL.createObjectURL(blob);
                 setCombined({ url: createdUrl, blob });
+                return blob;
             } catch (e) {
                 console.warn('Ghép 2 strip thất bại, dùng ảnh gốc:', e);
                 if (!cancelled) { setCombined(null); setCombineFailed(true); }
+                return null;
             }
         })();
         return () => { cancelled = true; if (createdUrl) URL.revokeObjectURL(createdUrl); };
@@ -462,24 +468,16 @@ const ViewPage = () => {
         ? (combined?.url || (combineFailed ? session?.composite_url : null))
         : session?.composite_url;
 
-    const downloadUrl = async (url, filename) => {
-        if (!url) return;
-
-        try {
-            const response = await fetch(corsAssetUrl(url), { mode: 'cors' });
-            const blob = await response.blob();
-            const objectUrl = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = objectUrl;
-            link.download = filename;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(objectUrl);
-        } catch (downloadError) {
-            console.warn('Download fallback opened in new tab', downloadError);
-            window.open(url, '_blank', 'noopener,noreferrer');
-        }
+    // Tải một file đã có trong bộ nhớ về máy. Giữ địa chỉ tạm thêm 60 giây: thu hồi ngay thì điện thoại chưa kịp ghi xong.
+    const luuVeMay = (blob, filename) => {
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
     };
 
     // Chỉ ưu tiên Web Share trên điện thoại/máy tính bảng (để ảnh vào thẳng album).
@@ -513,33 +511,59 @@ const ViewPage = () => {
         return new File([blob], filename, { type });
     };
 
-    // Lưu ảnh: trên điện thoại ưu tiên Web Share API để ảnh vào thẳng album Ảnh/
-    // Thư viện (qua bảng chia sẻ -> "Lưu ảnh"). Máy tính / trình duyệt không hỗ trợ
-    // thì tải về như cũ (vào Downloads).
-    const saveImages = async (items) => {
-        const valid = (items || []).filter((it) => it && it.url);
-        setAnhThieu(0);
-        if (valid.length === 0) return;
-
+    // Mở bảng chia sẻ của điện thoại (-> "Lưu ảnh" vào album Ảnh). Trả 'xong' | 'huy' | 'cham_lai' | 'khong_duoc'.
+    // Trình duyệt chỉ cho mở bảng này trong vài giây sau cú chạm: ảnh tải lâu hơn thì phải mời khách chạm lại.
+    const chiaSe = async (files) => {
+        if (!isMobileDevice() || !canShareFiles(files)) return 'khong_duoc';
+        // Chrome Android chặn khi quá 10 file hoặc 50 MB -> tải thẳng về máy.
+        if (/Android/i.test(navigator.userAgent || '')
+            && (files.length > 10 || files.reduce((t, f) => t + f.size, 0) > 50 * 1024 * 1024)) return 'khong_duoc';
+        const conCham = navigator.userActivation?.isActive;
+        if (conCham === false) return 'cham_lai';
         try {
-            // Một ảnh tải không được thì vẫn lưu các ảnh còn lại, và báo cho khách biết còn thiếu.
-            const files = (await Promise.allSettled(valid.map((it) => fetchAsFile(it.url, it.filename))))
-                .filter((kq) => kq.status === 'fulfilled').map((kq) => kq.value);
-            if (files.length && isMobileDevice() && canShareFiles(files)) {
-                setAnhThieu(valid.length - files.length);
-                await navigator.share({ files });
-                return;
-            }
+            await navigator.share({ files });
+            return 'xong';
         } catch (shareError) {
-            if (shareError?.name === 'AbortError') return; // khách bấm Hủy -> dừng, không tải
+            if (shareError?.name === 'AbortError') return 'huy'; // khách bấm Hủy
+            if (shareError?.name === 'NotAllowedError' && !conCham) return 'cham_lai'; // máy cũ không cho biết còn hạn chạm hay không
             console.warn('Share failed, fallback to download', shareError);
+            return 'khong_duoc';
         }
+    };
 
-        // Fallback: tải về như cũ.
-        for (const it of valid) {
-            await downloadUrl(it.url, it.filename);
+    const luuTungFile = async (files) => {
+        for (const file of files) {
+            luuVeMay(file, file.name);
             await new Promise((resolve) => setTimeout(resolve, 180));
         }
+    };
+
+    // Lưu ảnh: điện thoại ưu tiên bảng chia sẻ để ảnh vào thẳng album Ảnh; máy tính / trình duyệt không hỗ trợ thì tải về
+    // Downloads. Mỗi ảnh chỉ tải MỘT lần. Mục có sẵn `file` (ảnh ghép) thì khỏi tải.
+    const saveImages = async (items) => {
+        const valid = (items || []).filter((it) => it && (it.url || it.file));
+        setAnhThieu(0);
+        setAnhCho(null);
+        if (valid.length === 0) return;
+
+        // Một ảnh tải không được thì vẫn lưu các ảnh còn lại, và báo cho khách biết còn thiếu.
+        const kq = await Promise.allSettled(valid.map((it) => it.file || fetchAsFile(it.url, it.filename)));
+        const files = kq.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+        setAnhThieu(valid.length - files.length);
+        if (!files.length) {
+            if (valid.length === 1) window.open(valid[0].url, '_blank', 'noopener,noreferrer');
+            return;
+        }
+        const cach = await chiaSe(files);
+        if (cach === 'cham_lai') setAnhCho(files);
+        else if (cach === 'khong_duoc') await luuTungFile(files);
+    };
+
+    // Khách chạm lần hai: ảnh đã nằm sẵn trong bộ nhớ nên bảng chia sẻ mở ngay.
+    const luuAnhCho = async () => {
+        const files = anhCho || [];
+        setAnhCho(null);
+        if (['cham_lai', 'khong_duoc'].includes(await chiaSe(files))) await luuTungFile(files);
     };
 
     // Lưu 1 blob (đã có sẵn trong bộ nhớ, vd video motion vừa ghi): ưu tiên chia sẻ
@@ -563,43 +587,42 @@ const ViewPage = () => {
             console.warn('Share blob failed, fallback to download', shareError);
         }
 
-        const objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+        luuVeMay(blob, filename);
     };
 
     const downloadAll = async () => {
         if (!session || downloading) return;
 
         setDownloading(true);
-        const files = [];
+        try {
+            const files = [];
 
-        if (session.composite_url) {
-            // strip -> ảnh đã ghép 2 strip (nguyên tờ 4x6); layout khác -> composite gốc.
-            files.push({
-                url: displayCompositeUrl,
-                filename: getDownloadFilename(session, 'jpg')
-            });
-        }
-
-        photos.forEach((photo, index) => {
-            const photoUrl = getPhotoUrl(photo);
-            if (photoUrl) {
-                files.push({
-                    url: photoUrl,
-                    filename: getDownloadFilename(session, 'jpg', `anh-${pad2(index + 1)}`)
-                });
+            if (session.composite_url) {
+                const filename = getDownloadFilename(session, 'jpg');
+                // strip -> ảnh đã ghép 2 strip (nguyên tờ 4x6). Khách bấm khi ghép chưa xong thì chờ, quá 20 giây hoặc ghép lỗi thì
+                // lấy ảnh gốc: trước đây ảnh chính bị bỏ qua mà không báo gì.
+                const ghep = strip
+                    ? combined?.blob || await Promise.race([ghepRef.current, new Promise((ok) => setTimeout(() => ok(null), 20000))])
+                    : null;
+                files.push(ghep
+                    ? { file: new File([ghep], filename, { type: 'image/jpeg' }) }
+                    : { url: session.composite_url, filename });
             }
-        });
 
-        await saveImages(files);
+            photos.forEach((photo, index) => {
+                const photoUrl = getPhotoUrl(photo);
+                if (photoUrl) {
+                    files.push({
+                        url: photoUrl,
+                        filename: getDownloadFilename(session, 'jpg', `anh-${pad2(index + 1)}`)
+                    });
+                }
+            });
 
-        setDownloading(false);
+            await saveImages(files);
+        } finally {
+            setDownloading(false);
+        }
     };
 
     const downloadVideos = async () => {
@@ -873,6 +896,18 @@ const ViewPage = () => {
                     <p role="alert" className="mt-2 text-sm font-bold text-red-600">Còn {anhThieu} ảnh chưa tải được, bấm lưu lại lần nữa nhé.</p>
                 )}
             </header>
+
+            {anhCho && (
+                <div className="fixed inset-x-0 bottom-0 z-50 px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+                    <button
+                        type="button"
+                        onClick={luuAnhCho}
+                        className="mx-auto flex min-h-14 w-full max-w-sm items-center justify-center gap-2 rounded-2xl bg-[#7B5E43] px-5 py-3 text-base font-extrabold text-white shadow-2xl active:scale-[0.98]"
+                    >
+                        <Download size={20} /> Lưu {anhCho.length} ảnh vào máy
+                    </button>
+                </div>
+            )}
 
             <main className="relative z-10 mx-auto w-full max-w-5xl px-4 pb-16 sm:px-6">
                 {canRenderMotionFrame && (
