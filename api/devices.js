@@ -2,6 +2,7 @@ import { getSupabaseAdmin, handleOptions, json } from '../lib/supabase.js';
 import { requireActiveAdmin } from '../lib/auth.js';
 import { suaDongCauHinh } from '../lib/cauHinh.js';
 import { docHet } from '../lib/docHet.js';
+import { kiemCanhBao, catTinhTrangBooth, xemCanhBao, suaCanhBao } from '../lib/canhBaoCloud.js';
 
 // Tính năng bật RIÊNG từng máy (máy có máy không), lưu ở app_configs key='device_features' (JSON, không đổi
 // schema) dạng { [device_id]: { id_photo: true } }. Nhịp tim trả về cho booth; admin bật/tắt ở trang Thiết bị.
@@ -198,6 +199,12 @@ export default async function handler(req, res) {
                 return json(res, 200, { success: true });
             }
 
+            // Cảnh báo sự cố về điện thoại: giờ mở cửa, ngưỡng giấy, người nhận Telegram.
+            if (action === 'canh-bao') {
+                if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
+                return await suaCanhBao(req, res, supabase);
+            }
+
             if (action !== 'heartbeat') {
                 return json(res, 400, { error: 'Invalid action' });
             }
@@ -280,6 +287,11 @@ export default async function handler(req, res) {
                 .single();
 
             if (error) throw error;
+            // Booth đang sống canh giúp các booth khác. Hỏng / chậm ở đây không được đụng tới nhịp tim.
+            try {
+                await catTinhTrangBooth(supabase, deviceId, req.body, now);
+                await kiemCanhBao(supabase);
+            } catch (cErr) { console.warn('canh-bao failed:', cErr?.message || cErr); }
             // Đọc hỏng -> không trả hai cờ này: booth giữ giá trị lần trước, kẻo Ảnh thẻ tự tắt.
             let features = null;
             try { features = await readFeatures(supabase); } catch (fErr) { console.warn('device_features read failed:', fErr?.message || fErr); }
@@ -368,8 +380,18 @@ export default async function handler(req, res) {
             return json(res, 405, { error: 'Method not allowed' });
         }
 
+        // Bộ hẹn giờ của Vercel (vercel.json > schedules) gọi, cho lúc mọi booth cùng im. Vercel tự gửi kèm CRON_SECRET.
+        if (String(req.query?.resource || '') === 'kiem-canh-bao') {
+            const khoa = process.env.CRON_SECRET;
+            if (!khoa || req.headers.authorization !== `Bearer ${khoa}`) return json(res, 401, { error: 'Unauthorized' });
+            await kiemCanhBao(supabase, { theoLich: true });
+            return json(res, 200, { ok: true });
+        }
+
         // Danh sách booth (kèm báo cáo tiền mặt, tên máy, thư mục cài) chỉ cho admin.
         if (!(await requireActiveAdmin(req, res, supabase))) return undefined;
+
+        if (String(req.query?.resource || '') === 'canh-bao') return await xemCanhBao(res, supabase);
 
         if (String(req.query?.resource || '') === 'do-muot') {
             return json(res, 200, await tongHopDoMuot(supabase, req.query?.ngay));
@@ -405,12 +427,19 @@ export default async function handler(req, res) {
             const { data: pRows } = await supabase.from('app_configs').select('key, config').like('key', 'paper:%');
             (pRows || []).forEach((r) => { giay[r.key.slice(6)] = r.config; });
         } catch (pErr) { console.warn('paper read failed:', pErr?.message || pErr); }
+        // Tình trạng máy in / máy ảnh booth gửi kèm nhịp tim (booth >= 0.0.48).
+        const booth = {};
+        try {
+            const { data: bRows } = await supabase.from('app_configs').select('key, config').like('key', 'booth:%');
+            (bRows || []).forEach((r) => { booth[r.key.slice(6)] = r.config; });
+        } catch (bErr) { console.warn('booth status read failed:', bErr?.message || bErr); }
         const list = (Array.isArray(data) ? data : []).map((d) => ({
             ...d,
             id_photo: idPhotoOf(features, d.device_id),
             remote_dt: remoteOf(features, d.device_id),
             report: reports[d.device_id] || null,
             giay: giay[d.device_id] || null,
+            booth: booth[d.device_id] || null,
             machines: machinesAll[d.device_id] || null,
         }));
 

@@ -1,6 +1,7 @@
 import { getSupabaseAdmin, handleOptions, json, methodNotAllowed } from '../lib/supabase.js';
 import { requireActiveAdmin, verifyAccountPassword } from '../lib/auth.js';
 import { suaCauHinhApp } from '../lib/cauHinh.js';
+import { tenHinhThuc, tongHop } from '../lib/tongDoanhThu.js';
 import { collectSessionR2Keys, removeR2Keys } from './sessions.js';
 
 function isMissingTable(error) {
@@ -46,18 +47,6 @@ export function phanTien(tx, method) {
     if (method === 'cash') return !coTienMat ? 0 : coQr ? Math.min(Math.max(toNumber(tx.cash_inserted), 0), thuc) : thuc;
     if (method === 'qr') return !coQr ? 0 : coTienMat ? thuc - phanTien(tx, 'cash') : thuc;
     return gia;
-}
-
-function methodLabel(method) {
-    const value = String(method || 'cash').toLowerCase();
-    if (value === 'cash') return 'Tiền mặt';
-    if (value === 'qr' || value === 'sepay') return 'Chuyển khoản QR';
-    if (value === 'code') return 'Mã thanh toán';
-    if (value === 'code+cash') return 'Mã + tiền mặt';
-    if (value === 'code+qr') return 'Mã + QR';
-    if (value === 'cash+qr') return 'Tiền mặt + QR';
-    if (value === 'code+cash+qr') return 'Mã + tiền mặt + QR';
-    return method || 'Không xác định';
 }
 
 function detailLabel(method, paymentCode, sepayCode) {
@@ -130,10 +119,11 @@ function normalizeSessionTransaction(session, source = 'session') {
         sepay_order_code: sepayCode,
         // Mọi đơn QR của lượt (hiếm khi > 1) -> mergeTransactions ghép đủ, không tính đơn nào thành giao dịch riêng.
         sepay_order_codes: Array.isArray(meta.sepay_order_codes) ? meta.sepay_order_codes.map(String) : [],
-        method_label: methodLabel(paymentMethod),
+        method_label: tenHinhThuc(paymentMethod),
         detail_label: detailLabel(paymentMethod, paymentCode, sepayCode),
         source,
         device_id: meta.device_id || null,
+        layout_id: session.layout_id || null,
         // Khách IN THÊM ở màn Kết quả (booth 0.0.29): giao dịch riêng, gắn với lượt gốc (in_them_cho).
         in_them: meta.loai === 'in_them',
     };
@@ -345,7 +335,7 @@ const META_KEYS = [
     'cash_inserted', 'device_id', 'loai', 'qr_paid', 'tien_thua',
 ];
 // `->` (không phải `->>`) giữ nguyên kiểu JSON: số vẫn là số, mảng vẫn là mảng.
-const SESSION_SELECT = ['id', 'uuid', 'payment_method', 'amount', 'status', 'created_at',
+const SESSION_SELECT = ['id', 'uuid', 'payment_method', 'amount', 'status', 'created_at', 'layout_id',
     ...META_KEYS.map((k) => `m_${k}:meta_data->${k}`)].join(', ');
 
 function ghepMeta(row) {
@@ -452,7 +442,7 @@ export async function listPaymentTransactions(supabase, startDate = '', endDate 
             payment_method: 'qr',
             payment_code: null,
             sepay_order_code: payment.code,
-            method_label: methodLabel('qr'),
+            method_label: tenHinhThuc('qr'),
             detail_label: detailLabel('qr', null, payment.code),
             source: 'payment',
             device_id: payment.device_id || null,
@@ -578,10 +568,13 @@ async function tenNhanVienTheoMa(supabase) {
 
 // Toàn bộ phần đọc doanh thu. MỌI truy vấn chạy song song: Vercel (hkg1) hỏi Supabase mỗi lượt ~0,4 s, bản cũ
 // nối đuôi 5 lượt (tài khoản -> cấu hình -> giao dịch -> mã -> nhân viên) nên mất ~2 s dù dữ liệu chỉ vài trăm dòng.
+// tom_tat=1: chỉ trả tổng (lib/tongDoanhThu.js), không trả từng giao dịch. Trang Doanh thu dùng cho phần trước đầu tháng trước và
+// cho kỳ đem ra so, khỏi kéo hàng nghìn giao dịch cũ về máy mỗi lần mở.
 async function taiDoanhThu(supabase, query) {
     const startDate = query.startDate || '';
     const endDate = query.endDate || '';
     const paymentMethod = query.paymentMethod || '';
+    const tomTat = Boolean(query.tom_tat);
 
     const t0 = Date.now();
     const moc = {};
@@ -592,7 +585,7 @@ async function taiDoanhThu(supabase, query) {
         listDbSessions(supabase, startDate, endDate).then(xong('luot')),
         listStorageSessionFiles(supabase).catch(() => ({ bucket: null, files: [] })),
         // Lỗi phụ (thiếu bảng nhân viên...) -> bỏ qua tên, doanh thu vẫn trả bình thường.
-        tenNhanVienTheoMa(supabase).catch((e) => { console.warn('Enrich staff_name failed:', e?.message || e); return new Map(); }),
+        tomTat ? new Map() : tenNhanVienTheoMa(supabase).catch((e) => { console.warn('Enrich staff_name failed:', e?.message || e); return new Map(); }),
     ]);
     // Giao dịch trước mốc xoá doanh thu bị lọc bỏ ở dưới -> storage cũng chỉ xét từ mốc muộn hơn.
     const tuNgay = [startDate, revenueResetAt].filter(Boolean)
@@ -621,6 +614,7 @@ async function taiDoanhThu(supabase, query) {
     if (paymentMethod === 'cash' || paymentMethod === 'qr') {
         transactions.forEach((tx) => { tx.loc = paymentMethod; tx.loc_tien = phanTien(tx, paymentMethod); });
     }
+    if (tomTat) return { moc, body: { tomTat: tongHop(transactions), revenueResetAt, hiddenBooths } };
     const tienCua = (tx) => (tx.loc ? tx.loc_tien : toNumber(tx.value));
 
     const totalRevenue = transactions.reduce((sum, tx) => sum + tienCua(tx), 0);

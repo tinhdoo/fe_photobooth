@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Monitor, Zap, DollarSign, RefreshCw, Edit2, Check, X, Trash2, AlertTriangle, IdCard, Gauge, ChevronDown, Smartphone } from 'lucide-react';
 import { isSupabaseBrowserConfigured, supabase } from '../../services/supabaseClient';
 import { authHeader } from '../../utils/auth';
+import { tinhTrangBooth } from '../../utils/tinhTrangBooth';
 
 // Máy im lặng quá lâu (máy cũ đã cài lại, mã ngẫu nhiên lúc thử) gom vào nút "Hiện N máy cũ" thay vì xoá: trang
 // Doanh thu lấy tên phòng từ danh sách này, xoá đi thì doanh thu cũ của máy đó chỉ còn hiện mã.
@@ -174,8 +175,22 @@ const TheDoMuot = ({ d }) => {
     );
 };
 
+const MAU_CHAM = { xanh: 'bg-emerald-500', do: 'bg-red-500', xam: 'bg-gray-300' };
+const TinhTrang = ({ device, bayGio }) => {
+    const { mau, chu } = tinhTrangBooth(device, bayGio);
+    const giay = device.giay?.con_lai;
+    return (
+        <p className="mt-2 flex items-start gap-2 text-sm font-semibold text-[#1a1a2e]" title={device.last_active ? new Date(device.last_active).toLocaleString('vi-VN') : ''}>
+            <i className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${MAU_CHAM[mau]}`} />
+            <span className={`min-w-0 flex-1 ${mau === 'do' ? 'text-red-600' : mau === 'xam' ? 'text-gray-500' : ''}`}>{chu}</span>
+            {Number.isInteger(giay) && <span className={`shrink-0 ${giay <= 10 ? 'text-red-600' : giay <= 50 ? 'text-amber-600' : 'text-gray-500'}`}>Giấy {giay}</span>}
+        </p>
+    );
+};
+
 const DeviceManager = () => {
     const [devices, setDevices] = useState([]);
+    const [bayGio, setBayGio] = useState(Date.now); // máy im lặng thì không có tin nào tới để vẽ lại -> tự nhích giờ
     const [hienMayCu, setHienMayCu] = useState(false);
     const [mocMayCu, setMocMayCu] = useState(() => Date.now() - NGAY_MAY_CU * 86400000);
     const [loading, setLoading] = useState(false);
@@ -195,12 +210,14 @@ const DeviceManager = () => {
         }
     };
 
-    const fetchDevices = async () => {
+    // nhe: chỉ danh sách máy (tình trạng máy in / máy ảnh, số giấy không có trong tin realtime), bỏ phần độ mượt nặng hơn.
+    const fetchDevices = async ({ nhe = false } = {}) => {
         setLoading(true);
         try {
-            const [res] = await Promise.all([axios.get('/api/devices', { headers: authHeader() }), fetchDoMuot()]);
+            const [res] = await Promise.all([axios.get('/api/devices', { headers: authHeader() }), nhe ? null : fetchDoMuot()]);
             setDevices(Array.isArray(res.data) ? res.data : []);
             setMocMayCu(Date.now() - NGAY_MAY_CU * 86400000);
+            setBayGio(Date.now());
         } catch (error) {
             console.error("Failed to fetch devices:", error);
         } finally {
@@ -245,8 +262,9 @@ const DeviceManager = () => {
         }
 
         const interval = setInterval(() => {
-            if (realtimeReady || document.visibilityState !== 'visible') return;
-            fetchDevices();
+            setBayGio(Date.now());
+            if (document.visibilityState !== 'visible') return;
+            fetchDevices({ nhe: realtimeReady });
         }, 60000);
 
         return () => {
@@ -360,7 +378,7 @@ const DeviceManager = () => {
                     ))}
                 </div>
                 <button
-                    onClick={fetchDevices}
+                    onClick={() => fetchDevices()}
                     className="p-2 text-gray-500 hover:text-[#e63946] transition-colors"
                 >
                     <RefreshCw size={20} className={loading ? 'animate-spin' : ''} />
@@ -411,9 +429,7 @@ const DeviceManager = () => {
                                 </h3>
                             )}
                             <p className="text-xs text-gray-400 font-mono mt-1">ID: {device.device_id}</p>
-                            <p className="text-xs text-gray-400 mt-1">
-                                Hoạt động gần nhất: {device.last_active ? new Date(device.last_active).toLocaleString() : 'Chưa bao giờ'}
-                            </p>
+                            <TinhTrang device={device} bayGio={bayGio} />
                         </div>
 
                         <TheDoMuot d={doMuot[device.device_id]} />

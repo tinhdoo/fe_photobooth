@@ -2,17 +2,15 @@ import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { Camera, CheckCircle2, Printer, Save, RefreshCw, Settings as SettingsIcon, Monitor, Wifi, XCircle, Banknote, ChevronDown } from 'lucide-react';
 import DeviceManager from './DeviceManager';
+import CanhBao from './CanhBao';
 import GiaKhungGio from './GiaKhungGio';
 import { isLocalHost } from '../../utils/runtime';
 import { authHeader } from '../../utils/auth';
 import { khoaDaSua } from '../../utils/suaCauHinh';
 import { LAYOUTS } from '../../data/layouts';
+import { iconBoCuc } from '../../utils/iconBoCuc';
 import { docGhiChuBoCuc, GHI_CHU_TOI_DA } from '../../utils/ghiChuBoCuc';
 
-const iconBoCuc = Object.fromEntries(
-    Object.entries(import.meta.glob('../../assets/icons/*', { eager: true, query: '?url', import: 'default' }))
-        .map(([path, url]) => [path.split('/').pop(), url])
-);
 // Đúng các bố cục và thứ tự khách thấy ở màn Chọn bố cục.
 const BO_CUC_KHACH = LAYOUTS.filter((l) => !l.isMobileOnly && !l.idPhoto);
 
@@ -921,8 +919,11 @@ const Settings = ({ forceLocalAdmin = false }) => {
                     </div>
                 </div>
             ) : (
-                <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm sm:p-8">
-                    <DeviceManager />
+                <div className="space-y-4">
+                    <CanhBao />
+                    <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm sm:p-8">
+                        <DeviceManager />
+                    </div>
                 </div>
             )}
         </div>

@@ -18,6 +18,13 @@
       "schedule": "30 3 * * *"
     }
   ],
+  "schedules": {
+    "kiem-canh-bao": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/devices?resource=kiem-canh-bao",
+      "requestMethod": "GET"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

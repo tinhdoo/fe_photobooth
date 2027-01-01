@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useState, useEffect, useRef, us
 import { ghiThongTin } from '../utils/doMuot';
 import { taoDongHo } from '../utils/dongHo';
 import { guiLenhMayAnh } from '../utils/lenhMayAnh';
+import { docSuCo } from '../utils/suCoBooth';
 import { getDeviceId, getDeviceName, setDeviceName } from '../utils/deviceId';
 import { isSupabaseBrowserConfigured, supabase } from '../services/supabaseClient';
 import { API_URL, CLOUD_API_URL } from '../config/api';
@@ -257,6 +258,10 @@ export const WorkflowProvider = ({ children }) => {
     };
 
     const wakeFromIdle = () => setIdleSuspended(false);
+
+    // Cho nhịp tim (effect chạy một lần, closure cũ) biết booth có đang đứng ở màn Chào không -> chỉ lúc đó mới hỏi máy in / máy ảnh.
+    const dangChoRef = useRef(false);
+    const canonRef = useRef(true);
 
     const fetchConfigs = async () => {
         try {
@@ -545,6 +550,11 @@ export const WorkflowProvider = ({ children }) => {
                 console.error("Device sync failed:", error);
             }
 
+            // Máy in / máy ảnh có lỗi không -> cloud báo về điện thoại chủ quán. Chỉ hỏi lúc booth rảnh, không đụng lượt đang chạy.
+            const suCo = isLocalApp() && dangChoRef.current
+                ? await docSuCo({ diaChiMayIn: apiPath('/api/hardware/status?chi=may_in'), canon: canonRef.current })
+                : {};
+
             // Chưa có mã máy từ backend -> nhịp tim kế (60 s) thử lại; chế độ / ảnh thẻ giữ giá trị cloud lần trước.
             if (CLOUD_API_URL && (maMayDaXacNhan || !isLocalApp())) {
                 try {
@@ -554,6 +564,7 @@ export const WorkflowProvider = ({ children }) => {
                         body: JSON.stringify({
                             action: 'heartbeat', deviceId: activeDeviceId, name: deviceName, machine,
                             ...(giayCon !== null ? { paper_remaining: giayCon, ...(giayLuc ? { paper_luc: giayLuc } : {}) } : {}),
+                            ...(isLocalApp() ? { nghi: false, ...suCo } : {}),
                         })
                     });
                     if (cloudRes.ok) {
@@ -569,10 +580,22 @@ export const WorkflowProvider = ({ children }) => {
             }
         };
 
+        // Đang tạm ngưng (1 giờ không ai chạm): không đụng backend / máy in, chỉ báo cloud "vẫn sống, màn hình nghỉ". Tới 0.0.47 im
+        // hẳn nên trên web không phân biệt được booth vắng khách với booth mất kết nối.
+        const baoDangNghi = () => {
+            if (!CLOUD_API_URL || !isLocalApp() || !maMayDaXacNhan) return;
+            fetch(`${CLOUD_API_URL}/api/devices`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'heartbeat', deviceId: currentDeviceId, nghi: true }),
+                signal: AbortSignal.timeout?.(20000),
+            }).catch(() => { });
+        };
+
         syncDevice();
         const interval = setInterval(() => {
-            if (idleSuspendedRef.current) return; // đang tạm ngưng chờ máy ngủ -> không đánh thức mạng
-            syncDevice();
+            if (idleSuspendedRef.current) baoDangNghi();
+            else syncDevice();
         }, 60000);
 
         let channel = null;
@@ -728,6 +751,8 @@ export const WorkflowProvider = ({ children }) => {
     // trước và tự hoàn tất luôn.
     const laTaiLen = sessionData.source === 'upload';
     const [isSessionActive, setIsSessionActive] = useState(false);
+    dangChoRef.current = currentStep === 1 && !isSessionActive;
+    canonRef.current = (configs.camera_mode || 'canon') === 'canon';
     const [dongHo] = useState(taoDongHo);
     const changHienTai = changCuaBuoc(currentStep, laTaiLen);
     if (isSessionActive) dongHo.vaoChang(changHienTai, soGiayChang(changHienTai, configs));

@@ -5,43 +5,28 @@ import { DollarSign, Calendar, TrendingUp, Download, Eye, Filter, ChevronDown, C
 import { CLOUD_API_URL } from '../../config/api';
 import MenuChon from '../common/MenuChon';
 import { authHeader, getUsername, KHOA_CACHE_DOANH_THU } from '../../utils/auth';
+import { gopTong, realRevenue, tenHinhThuc, tongHop, txValue, voucherApplied } from '../../../lib/tongDoanhThu';
+import { chuKhoangNgay, dongExcel, kyTruoc, mocVN, ngayThang, phanTramDoi, soSanhKy, tomTatConDung } from '../../utils/kyDoanhThu';
+import { BoCucKhachChon, GioDongKhach, SoVoi, tenBoCuc } from './DoanhThuChiTiet';
 const apiPath = (path) => `${CLOUD_API_URL}${path}`;
 
 // Vào trang là THẤY NGAY: nhớ kết quả lần tải gần nhất của chế độ xem mặc định (không lọc) trong trình duyệt,
 // mở trang hiện bản nhớ trước rồi tải bản mới ở nền và thay vào. Gắn theo tài khoản; đăng xuất là xoá (clearAuth).
+// v: bản nhớ kiểu cũ giữ mọi giao dịch từ trước tới nay, không có phần tóm tắt -> bỏ.
+const PHIEN_BAN_NHO = 2;
 const docCache = () => {
     try {
         const c = JSON.parse(localStorage.getItem(KHOA_CACHE_DOANH_THU) || 'null');
-        return c && c.u === getUsername() ? c : null;
+        return c && c.v === PHIEN_BAN_NHO && c.u === getUsername() ? c : null;
     } catch {
         return null;
     }
 };
 const ghiCache = (phan) => {
     try {
-        localStorage.setItem(KHOA_CACHE_DOANH_THU, JSON.stringify({ ...(docCache() || {}), ...phan, u: getUsername() }));
+        localStorage.setItem(KHOA_CACHE_DOANH_THU, JSON.stringify({ ...(docCache() || {}), ...phan, v: PHIEN_BAN_NHO, u: getUsername() }));
     } catch { /* đầy bộ nhớ / bị chặn -> chỉ mất phần hiện nhanh */ }
 };
-
-// --- Voucher (mã thanh toán) KHÔNG tính vào doanh thu ---
-// payment_code_applied = số tiền voucher đã che cho giao dịch (backend cloud trả về).
-const txValue = (tx) => Number(tx.value ?? tx.amount ?? 0) || 0;
-const voucherApplied = (tx) => {
-    const applied = Number(tx.payment_code_applied || 0);
-    const value = txValue(tx);
-    if (applied > 0) return Math.min(applied, value);
-    // Thiếu payment_code_applied: ƯU TIÊN dùng GIÁ TRỊ MÃ (payment_code_value) -> voucher che tối đa
-    // đúng bằng mệnh giá mã (vd mã 50k trên đơn 60k -> che 50k, còn 10k là tiền mặt/QR). Trước đây
-    // coi CẢ tổng là voucher -> hiện sai "Voucher 60k" và làm MẤT 10k doanh thu thật.
-    const m = String(tx.payment_method || '').toLowerCase();
-    if (!m.includes('code')) return 0;
-    const codeVal = Number(tx.payment_code_value || 0);
-    return codeVal > 0 ? Math.min(codeVal, value) : value; // không có mệnh giá -> đành coi 100% (mã cũ)
-};
-// Doanh thu THẬT = tiền thu được (tiền mặt + QR) = tổng giá trị trừ phần voucher che.
-// Mã một phần (code+cash / code+qr): phần tiền mặt/QR VẪN tính, chỉ trừ phần voucher.
-// Đang lọc Tiền mặt / Chuyển khoản: chỉ phần của hình thức đó trong lượt trả kết hợp (API trả loc + loc_tien).
-const realRevenue = (tx) => (tx.loc ? Number(tx.loc_tien) || 0 : Math.max(0, txValue(tx) - voucherApplied(tx)));
 
 // --- Múi giờ VN (UTC+7, không DST) ---
 // Trước đây gom nhóm "hôm nay/tuần/tháng" + biểu đồ ngày + bộ lọc dùng GIỜ MÁY ADMIN (getFullYear...),
@@ -64,18 +49,24 @@ const vnNowBounds = () => {
     };
 };
 
+const KHONG_LOC = { startDate: '', endDate: '', startTime: '', endTime: '' };
+const THU_TRUOC = ['Chủ nhật trước', 'thứ Hai trước', 'thứ Ba trước', 'thứ Tư trước', 'thứ Năm trước', 'thứ Sáu trước', 'thứ Bảy trước'];
+
 const RevenueDashboard = () => {
-    const [stats, setStats] = useState(() => docCache()?.stats || { totalRevenue: 0, transactions: [] });
+    // Từng giao dịch: mặc định từ đầu tháng trước (tuNgay), hoặc đúng khoảng đang lọc (khoang). Phần cũ hơn chỉ lấy tổng (tomTat).
+    const [stats, setStats] = useState(() => docCache()?.stats || { transactions: [] });
+    const [tomTat, setTomTat] = useState(() => ({ '': docCache()?.tomTat })); // theo hình thức thanh toán đang lọc
+    const [tomTatLoi, setTomTatLoi] = useState(false);
+    const [soVoi, setSoVoi] = useState(null); // đang lọc: { pt, nhan } so với kỳ liền trước
+    const locRef = useRef({ dateRange: KHONG_LOC, paymentMethod: '' }); // bộ lọc đã bấm Áp dụng (khác ô đang gõ dở)
+    const lanTaiRef = useRef(0); // chỉ nhận kết quả của lần tải mới nhất
+    const [dangXuat, setDangXuat] = useState(false);
+    const dauTrangRef = useRef(null);
     // Thời điểm của số liệu đang hiện (bản nhớ hoặc vừa tải) -> ghi "Cập nhật lúc ..." cho admin biết.
     const [capNhatLuc, setCapNhatLuc] = useState(() => docCache()?.at || null);
     const [loading, setLoading] = useState(false);
     const [showMobileFilter, setShowMobileFilter] = useState(false);
-    const [dateRange, setDateRange] = useState({
-        startDate: '',
-        endDate: '',
-        startTime: '',
-        endTime: ''
-    });
+    const [dateRange, setDateRange] = useState(KHONG_LOC);
     const [paymentMethod, setPaymentMethod] = useState('');
 
     const [showResetModal, setShowResetModal] = useState(false);
@@ -163,7 +154,7 @@ const RevenueDashboard = () => {
         try {
             await axios.post(apiPath('/api/revenue'), { action: 'hide_booth', device_id: hideTarget }, { headers: authHeader() });
             setHideTarget(null);
-            fetchRevenue();
+            fetchRevenue({ taiHet: true });
             fetchDevices();
         } catch (e) {
             setHideError(e?.response?.data?.error || 'Ẩn booth thất bại.');
@@ -177,7 +168,7 @@ const RevenueDashboard = () => {
         setDangHien(deviceId);
         try {
             await axios.post(apiPath('/api/revenue'), { action: 'unhide_booth', device_id: deviceId }, { headers: authHeader() });
-            await fetchRevenue();
+            await fetchRevenue({ taiHet: true });
         } catch (e) {
             setErrorMsg(e?.response?.data?.error || 'Chưa hiện lại được booth, thử lại.');
         } finally {
@@ -224,33 +215,16 @@ const RevenueDashboard = () => {
         return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
     };
 
-    // Gộp theo từng booth. total = DOANH THU THẬT (tiền mặt + QR), voucher tách riêng KHÔNG cộng
-    // vào total. Mã một phần: phần voucher vào cột voucher, phần còn lại vào tiền mặt/QR.
-    const revenueByBooth = useMemo(() => {
-        const map = new Map();
-        (stats.transactions || []).forEach((tx) => {
-            const id = tx.device_id || 'unknown';
-            if (!map.has(id)) map.set(id, { device_id: id, total: 0, count: 0, luot: 0, cash: 0, qr: 0, code: 0 });
-            const b = map.get(id);
-            const m = String(tx.payment_method || '').toLowerCase();
-            const applied = voucherApplied(tx);
-            const real = realRevenue(tx);
-            b.code += applied;                                   // voucher (không tính doanh thu)
-            const coQr = m.includes('qr') || m.includes('sepay');
-            if (tx.loc) b[tx.loc] += real;
-            else if (coQr && m.includes('cash')) {
-                // Tiền mặt + QR (booth 0.0.23): phần tiền mặt = số máy đếm được, còn lại là QR.
-                const tienMat = Math.min(Math.max(Number(tx.cash_inserted) || 0, 0), real);
-                b.cash += tienMat;
-                b.qr += real - tienMat;
-            } else if (coQr) b.qr += real;
-            else if (!m.includes('code') || m.includes('cash')) b.cash += real; // pure 'code' -> real=0
-            b.total += real;                                     // doanh thu thật = cash + qr
-            b.count += 1;
-            if (!tx.in_them && !tx.chuyen_thieu) b.luot += 1; // in thêm ở màn Kết quả: giao dịch riêng, không phải lượt chụp mới
-        });
-        return Array.from(map.values()).sort((a, b) => b.total - a.total);
-    }, [stats.transactions]);
+    const dangLoc = Boolean(stats.khoang);
+    const chuaTai = !dangLoc && !stats.tuNgay; // chưa có số nào (lần mở đầu): đừng hiện "0 đ"
+    const cu = tomTat[stats.method || ''];
+    const phanCu = !dangLoc && cu && cu.tuNgay === stats.tuNgay ? cu.tong : null;
+    // Tổng của cả phần cũ lẫn phần đang xem (lọc thì chỉ khoảng lọc). null = phần cũ chưa về, chưa nói được tổng.
+    const tongHet = useMemo(() => {
+        const phanMoi = tongHop(stats.transactions);
+        return dangLoc ? phanMoi : phanCu && gopTong(phanCu, phanMoi);
+    }, [stats.transactions, dangLoc, phanCu]);
+    const revenueByBooth = tongHet?.booth || [];
 
     const PAYMENT_METHODS = [
         { value: '', label: 'Mọi phương thức', icon: <DollarSign size={15} /> },
@@ -259,9 +233,9 @@ const RevenueDashboard = () => {
         { value: 'code', label: 'Mã thanh toán', icon: <Hash size={15} /> },
     ];
 
-    const getFilterRange = () => {
+    const getFilterRange = (dateRange) => {
         const hasFilter = dateRange.startDate || dateRange.endDate || dateRange.startTime || dateRange.endTime;
-        if (!hasFilter) return {};
+        if (!hasFilter) return null;
 
         // Ngày trong ô lọc là NGÀY THEO GIỜ VN (admin nghĩ theo VN) -> dựng mốc VN tuyệt đối gửi API,
         // tránh new Date("YYYY-MM-DD") bị hiểu là nửa đêm UTC -> lệch 7h.
@@ -278,35 +252,71 @@ const RevenueDashboard = () => {
         return { start, end };
     };
 
-    const fetchRevenue = async () => {
-        setLoading(true);
-        try {
-            const params = {};
-            const filterRange = getFilterRange();
-            if (filterRange.start) params.startDate = filterRange.start.toISOString();
-            if (filterRange.end) params.endDate = filterRange.end.toISOString();
-            if (paymentMethod) params.paymentMethod = paymentMethod;
+    const layDoanhThu = (params) => axios.get(apiPath('/api/revenue'), { params, headers: authHeader() })
+        .then((res) => (res.data && typeof res.data === 'object' ? res.data : {}));
 
-            console.log("Fetching revenue with params:", params);
-            const res = await axios.get(apiPath('/api/revenue'), { params, headers: authHeader() });
-            const data = res.data && typeof res.data === 'object' ? res.data : {};
+    // Tổng của mọi giao dịch trước `tuNgay`. Máy chủ cộng sẵn, không kéo từng giao dịch cũ về.
+    const taiPhanCu = async (tuNgay, method, lan) => {
+        setTomTatLoi(false);
+        try {
+            const data = await layDoanhThu({ endDate: new Date(Date.parse(tuNgay) - 1).toISOString(), tom_tat: 1, ...(method ? { paymentMethod: method } : {}) });
+            if (lan !== lanTaiRef.current) return;
+            const moi = { tuNgay, method, an: data.hiddenBooths || [], resetAt: data.revenueResetAt || null, luc: Date.now(), tong: data.tomTat };
+            setTomTat((t) => ({ ...t, [method]: moi }));
+            if (!method) ghiCache({ tomTat: moi });
+        } catch (error) {
+            console.error('Failed to fetch older revenue:', error);
+            if (lan === lanTaiRef.current) setTomTatLoi(true);
+        }
+    };
+
+    // loc: bộ lọc mới (bỏ trống = giữ bộ lọc đang áp dụng). taiHet: vừa ẩn / hiện booth, xoá doanh thu -> tổng phần cũ cũng đổi.
+    const fetchRevenue = async ({ loc = locRef.current, taiHet = false } = {}) => {
+        locRef.current = loc;
+        lanTaiRef.current += 1;
+        const lan = lanTaiRef.current;
+        const khoang = getFilterRange(loc.dateRange);
+        const method = loc.paymentMethod;
+        const tuNgay = khoang ? null : new Date(mocVN().thangTruoc).toISOString();
+        const hinhThuc = method ? { paymentMethod: method } : {};
+        const nho = tomTat[method]?.tuNgay === tuNgay ? tomTat[method] : null;
+        // Chưa có gì để dùng lại thì hỏi phần cũ ngay, song song với phần mới.
+        const hoiNgay = !khoang && (taiHet || !nho || !tomTatConDung(nho, { ...nho }));
+        setLoading(true);
+        setErrorMsg('');
+        setSoVoi(null);
+        if (taiHet) setTomTat({});
+        try {
+            if (hoiNgay) taiPhanCu(tuNgay, method, lan);
+            // Kỳ liền trước chỉ để so sánh: tải song song, lỗi thì thôi không hiện.
+            const truoc = khoang && kyTruoc(khoang);
+            const choTruoc = truoc && layDoanhThu({ startDate: truoc.start.toISOString(), endDate: truoc.end.toISOString(), tom_tat: 1, ...hinhThuc }).catch(() => null);
+            const data = await layDoanhThu({ ...(khoang ? { startDate: khoang.start.toISOString(), endDate: khoang.end.toISOString() } : { startDate: tuNgay }), ...hinhThuc });
+            if (lan !== lanTaiRef.current) return;
             const moi = {
-                totalRevenue: Number(data.totalRevenue || 0),
                 transactions: Array.isArray(data.transactions) ? data.transactions : [],
-                chartData: Array.isArray(data.chartData) ? data.chartData : [],
-                paymentBreakdown: data.paymentBreakdown && typeof data.paymentBreakdown === 'object' ? data.paymentBreakdown : {},
                 hiddenBooths: Array.isArray(data.hiddenBooths) ? data.hiddenBooths : [],
+                revenueResetAt: data.revenueResetAt || null,
+                khoang,
+                method,
+                tuNgay,
             };
             setStats(moi);
             const luc = Date.now();
             setCapNhatLuc(luc);
             // Chỉ nhớ chế độ xem mặc định (không lọc) — đó là thứ hiện ra lúc mở trang.
-            if (!Object.keys(params).length) ghiCache({ stats: moi, at: luc });
-            setShowMobileFilter(false);
+            if (!khoang && !method) ghiCache({ stats: moi, at: luc });
+
+            if (!khoang && !hoiNgay && !tomTatConDung(nho, { tuNgay, method, an: moi.hiddenBooths, resetAt: moi.revenueResetAt })) taiPhanCu(tuNgay, method, lan);
+            choTruoc?.then((t) => {
+                if (lan !== lanTaiRef.current || !t?.tomTat) return;
+                setSoVoi({ pt: phanTramDoi(tongHop(moi.transactions).thu, t.tomTat.thu, truoc.start.getTime(), moi.revenueResetAt), nhan: truoc.nhan });
+            });
         } catch (error) {
             console.error("Failed to fetch revenue:", error);
+            if (lan === lanTaiRef.current) setErrorMsg('Chưa tải được doanh thu, thử lại.');
         } finally {
-            setLoading(false);
+            if (lan === lanTaiRef.current) setLoading(false);
         }
     };
 
@@ -341,7 +351,42 @@ const RevenueDashboard = () => {
             }
         }
 
-        fetchRevenue();
+        setShowMobileFilter(false);
+        fetchRevenue({ loc: { dateRange, paymentMethod } });
+    };
+
+    const datLai = () => {
+        setErrorMsg('');
+        setDateRange(KHONG_LOC);
+        setPaymentMethod('');
+        setShowMobileFilter(false);
+        fetchRevenue({ loc: { dateRange: KHONG_LOC, paymentMethod: '' } });
+    };
+
+    // Cuối danh sách mặc định: mở tiếp tháng liền trước phần đã tải.
+    const thangCu = new Date((stats.tuNgay ? Date.parse(stats.tuNgay) : 0) - 1 + VN_OFFSET_MS); // đọc bằng getUTC*
+    const xemThangCu = () => {
+        const [y, m] = [thangCu.getUTCFullYear(), String(thangCu.getUTCMonth() + 1).padStart(2, '0')];
+        const loc = { ...KHONG_LOC, startDate: `${y}-${m}-01`, endDate: `${y}-${m}-${String(thangCu.getUTCDate()).padStart(2, '0')}` };
+        setDateRange(loc);
+        fetchRevenue({ loc: { dateRange: loc, paymentMethod: stats.method || '' } });
+        dauTrangRef.current?.scrollIntoView({ block: 'start' });
+    };
+
+    // Đúng những giao dịch đang xem (theo bộ lọc; mặc định từ đầu tháng trước).
+    const xuatExcel = async () => {
+        setDangXuat(true);
+        try {
+            const [XLSX, { taoSoExcel }] = await Promise.all([import('xlsx'), import('../../utils/soExcel')]);
+            const den = stats.khoang ? Math.min(stats.khoang.end.getTime(), Date.now()) : Date.now();
+            const ngay = (ms) => vnDateKey(ms).replaceAll('-', '');
+            XLSX.writeFile(taoSoExcel(XLSX, dongExcel(stats.transactions, { tenBooth: boothName, tenBoCuc })), `doanh-thu-${ngay(stats.khoang?.start || stats.tuNgay)}-${ngay(den)}.xlsx`);
+        } catch (error) {
+            console.error('Xuất Excel thất bại:', error);
+            setErrorMsg('Chưa xuất được file Excel, thử lại.');
+        } finally {
+            setDangXuat(false);
+        }
     };
 
     const formatCurrency = (amount) => {
@@ -364,16 +409,7 @@ const RevenueDashboard = () => {
     };
 
     const getMethodLabel = (tx) => {
-        if (tx.method_label) return tx.method_label;
-        const method = String(tx.payment_method || '').toLowerCase();
-        if (method === 'cash') return 'Tiền mặt';
-        if (method === 'qr' || method === 'sepay') return 'Chuyển khoản';
-        if (method === 'code') return 'Mã thanh toán';
-        if (method === 'code+cash') return 'Mã + tiền mặt';
-        if (method === 'code+qr') return 'Mã + QR';
-        if (method === 'cash+qr') return 'Tiền mặt + QR';
-        if (method === 'code+cash+qr') return 'Mã + tiền mặt + QR';
-        return tx.payment_method || 'Không xác định';
+        return tx.method_label || tenHinhThuc(tx.payment_method);
     };
 
     const getMethodDetail = (tx) => {
@@ -434,7 +470,7 @@ const RevenueDashboard = () => {
             setShowResetModal(false);
             setResetPassword('');
 
-            fetchRevenue();
+            fetchRevenue({ taiHet: true });
             fetchDevices();
 
             setNotification('Đã reset doanh thu thành công');
@@ -446,52 +482,23 @@ const RevenueDashboard = () => {
         }
     };
 
-    const periodStats = useMemo(() => {
-        const { startOfDay, startOfWeek, startOfMonth } = vnNowBounds();
-
-        let today = 0;
-        let todayCount = 0;
-        let week = 0;
-        let month = 0;
-
-        stats.transactions?.forEach(tx => {
-            if (!tx.used_at) return;
-            const txTime = new Date(tx.used_at).getTime();
-            const val = realRevenue(tx); // voucher đã bị loại khỏi doanh thu
-            if (txTime >= startOfDay) { today += val; if (!tx.chuyen_thieu) todayCount += 1; }
-            if (txTime >= startOfWeek) week += val;
-            if (txTime >= startOfMonth) month += val;
-        });
-
-        return { today, todayCount, week, month };
+    const ky = useMemo(() => soSanhKy(stats.transactions, undefined, stats.revenueResetAt), [stats]);
+    const voucherHomNay = useMemo(() => {
+        const { ngay } = mocVN();
+        return tongHop(stats.transactions.filter((tx) => tx.used_at && new Date(tx.used_at).getTime() >= ngay));
     }, [stats.transactions]);
 
-    // Tổng thu THẬT (đã loại voucher) + thống kê voucher đã dùng cho ô riêng.
-    const realTotalRevenue = useMemo(
-        () => (stats.transactions || []).reduce((s, tx) => s + realRevenue(tx), 0),
-        [stats.transactions]
-    );
-    const voucherStats = useMemo(() => {
-        const { startOfDay } = vnNowBounds();
-        let total = 0, count = 0, today = 0, todayCount = 0;
-        (stats.transactions || []).forEach((tx) => {
-            const a = voucherApplied(tx);
-            if (a > 0) {
-                total += a; count += 1;
-                if (tx.used_at && new Date(tx.used_at).getTime() >= startOfDay) { today += a; todayCount += 1; }
-            }
-        });
-        return { total, count, today, todayCount };
-    }, [stats.transactions]);
-    // Khách trả THỪA (máy không thối tiền, chuyển khoản dư): không tính vào doanh thu nhưng có trong két / tài khoản.
-    const tienThuaStats = useMemo(() => {
-        let total = 0, count = 0;
-        (stats.transactions || []).forEach((tx) => {
-            const t = Number(tx.tien_thua) || 0;
-            if (t > 0) { total += t; count += 1; }
-        });
-        return { total, count };
-    }, [stats.transactions]);
+    // Giờ đông khách + bố cục: 28 ngày trọn trước hôm nay (mỗi thứ đúng 4 lần), hoặc khoảng đang lọc.
+    const kyXem = useMemo(() => {
+        const { ngay } = mocVN();
+        const [tu, den] = stats.khoang ? [stats.khoang.start.getTime(), Math.min(stats.khoang.end.getTime() + 1, Date.now())] : [ngay - 28 * 86400000, ngay];
+        return {
+            tu,
+            den,
+            chu: stats.khoang ? chuKhoangNgay(stats.khoang) : '28 ngày qua',
+            ds: stats.transactions.filter((tx) => { const t = new Date(tx.used_at).getTime(); return t >= tu && t < den; }),
+        };
+    }, [stats]);
 
     // Build chart data: group transactions by day for bar chart
     const chartData = useMemo(() => {
@@ -501,7 +508,7 @@ const RevenueDashboard = () => {
         // Determine date range: either from filter or last 14 days
         const now = new Date();
         let rangeStart, rangeEnd;
-        const filterRange = getFilterRange();
+        const filterRange = stats.khoang || {};
         if (filterRange.start) {
             rangeStart = filterRange.start;
         } else {
@@ -541,11 +548,44 @@ const RevenueDashboard = () => {
         });
 
         return days;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [stats.transactions, dateRange]);
+    }, [stats.transactions, stats.khoang]);
+
+    // Thẻ lớn: hôm nay, hoặc cả khoảng đang lọc (trước đây lọc tháng cũ thì "Hôm nay / Tuần này / Tháng này" toàn số 0).
+    const theLon = dangLoc ? {
+        ten: chuKhoangNgay(stats.khoang),
+        thu: tongHet.thu,
+        luot: stats.transactions.filter((tx) => !tx.chuyen_thieu).length,
+        voucher: tongHet,
+        so: soVoi,
+    } : {
+        ten: 'Hôm nay',
+        thu: ky.ngay.thu,
+        luot: ky.ngay.luot,
+        voucher: voucherHomNay,
+        so: { pt: ky.ngay.phanTram, nhan: `cùng giờ ${THU_TRUOC[new Date(mocVN().ngay + VN_OFFSET_MS).getUTCDay()]}` },
+    };
+    const soNgayLoc = Math.max(1, Math.ceil((kyXem.den - kyXem.tu) / 86400000));
+    const congBooth = (k) => revenueByBooth.reduce((n, b) => n + b[k], 0);
+    const taiLai = <button type="button" onClick={() => fetchRevenue({ taiHet: true })} className="text-sm font-bold text-[#e63946]">Tải lại</button>;
+    const xoay = <Loader2 size={16} className="animate-spin text-gray-300" />;
+    const choTong = (v) => (tongHet ? formatCurrency(v) : tomTatLoi ? taiLai : xoay);
+    const choMoi = (v) => (!chuaTai ? formatCurrency(v) : loading ? xoay : taiLai);
+    const traThua = tongHet?.thua > 0 ? [{ label: 'Khách trả thừa', note: `${tongHet.soThua} lượt, ngoài doanh thu`, value: formatCurrency(tongHet.thua), icon: <Banknote size={15} />, mau: 'bg-rose-50 text-rose-600', phu: true }] : [];
+    const dongSo = dangLoc ? [
+        ...(soNgayLoc > 1 ? [{ label: 'Trung bình mỗi ngày', value: formatCurrency(Math.round(tongHet.thu / soNgayLoc)), icon: <TrendingUp size={15} />, mau: 'bg-blue-50 text-blue-600' }] : []),
+        { label: 'Tiền mặt', value: formatCurrency(congBooth('cash')), icon: <Banknote size={15} />, mau: 'bg-emerald-50 text-emerald-600' },
+        { label: 'Chuyển khoản', value: formatCurrency(congBooth('qr')), icon: <QrCode size={15} />, mau: 'bg-sky-50 text-sky-600' },
+        ...traThua,
+    ] : [
+        { label: 'Tuần này', note: <SoVoi pt={ky.tuan.phanTram} nhan="cùng kỳ tuần trước" />, value: choMoi(ky.tuan.thu), icon: <TrendingUp size={15} />, mau: 'bg-blue-50 text-blue-600' },
+        { label: 'Tháng này', note: <SoVoi pt={ky.thang.phanTram} nhan="cùng kỳ tháng trước" />, value: choMoi(ky.thang.thu), icon: <TrendingUp size={15} />, mau: 'bg-purple-50 text-purple-600' },
+        { label: 'Tổng thu', value: choTong(tongHet?.thu), icon: <DollarSign size={15} />, mau: 'bg-amber-50 text-amber-600' },
+        { label: 'Voucher', note: tongHet ? `${tongHet.soVoucher} lượt` : null, value: choTong(tongHet?.voucher), icon: <Hash size={15} />, mau: 'bg-orange-50 text-orange-600', phu: true },
+        ...traThua,
+    ];
 
     return (
-        <div className="space-y-4 md:space-y-6 animate-fadeIn pb-20 md:pb-0">
+        <div ref={dauTrangRef} className="space-y-4 md:space-y-6 animate-fadeIn pb-20 md:pb-0">
             {/* Đầu trang: tiêu đề + giờ cập nhật + nút bộ lọc (điện thoại; máy tính luôn hiện thanh lọc) */}
             <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -575,14 +615,15 @@ const RevenueDashboard = () => {
                 </div>
             )}
 
+            {errorMsg && (
+                <div className="p-3 rounded-xl bg-red-50 text-red-600 border border-red-100 text-xs font-bold animate-fadeIn">
+                    {errorMsg}
+                </div>
+            )}
+
             {/* Bộ lọc — THANH NGANG gọn (áp cho biểu đồ + booth + giao dịch bên dưới) */}
             <div className={`${showMobileFilter ? 'block' : 'hidden'} lg:block bg-white rounded-2xl shadow-sm border border-gray-100`}>
                 <div className="p-4">
-                    {errorMsg && (
-                        <div className="p-3 mb-3 rounded-xl bg-red-50 text-red-600 border border-red-100 text-xs font-bold animate-fadeIn">
-                            {errorMsg}
-                        </div>
-                    )}
                     <form onSubmit={handleFilter} className="grid grid-cols-2 gap-3 sm:flex sm:flex-row sm:flex-wrap sm:items-end">
                         <div className="hidden lg:flex items-center gap-2 self-center pr-1 text-[#1a1a2e] font-bold shrink-0">
                             <Filter size={18} className="text-[#e63946]" /> Bộ lọc
@@ -632,7 +673,7 @@ const RevenueDashboard = () => {
                             </button>
                             {(dateRange.startDate || dateRange.endDate || dateRange.startTime || dateRange.endTime || paymentMethod) && (
                                 <button type="button"
-                                    onClick={() => { setErrorMsg(''); setDateRange({ startDate: '', endDate: '', startTime: '', endTime: '' }); setPaymentMethod(''); }}
+                                    onClick={datLai}
                                     className="px-3 py-2 text-gray-400 hover:text-red-500 font-bold text-xs transition-colors whitespace-nowrap">
                                     Đặt lại
                                 </button>
@@ -649,34 +690,29 @@ const RevenueDashboard = () => {
             <div className="grid gap-3 md:gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
                 <div className="flex flex-col justify-between rounded-3xl bg-gradient-to-br from-[#1a1a2e] to-[#33334f] p-5 text-white shadow-lg shadow-[#1a1a2e]/15 md:p-6">
                     <div className="flex items-center gap-2 text-xs font-semibold text-white/60">
-                        <Calendar size={14} /> Hôm nay
+                        <Calendar size={14} /> {theLon.ten}
                     </div>
                     <div className="mt-2">
-                        <p className="break-words text-3xl font-black leading-tight tracking-tight md:text-4xl">{formatCurrency(periodStats.today)}</p>
-                        <p className="mt-1 text-xs text-white/50">{periodStats.todayCount} lượt</p>
-                        {/* Voucher dùng hôm nay nằm cùng thẻ "Hôm nay" (không trộn vào doanh thu, chỉ đặt cạnh để xem một chỗ) */}
+                        <p className="break-words text-3xl font-black leading-tight tracking-tight md:text-4xl">{chuaTai ? '…' : formatCurrency(theLon.thu)}</p>
+                        <p className="mt-1 text-xs text-white/60">{chuaTai ? ' ' : `${theLon.luot} lượt`}</p>
+                        {theLon.so && <p className="mt-1 text-xs"><SoVoi {...theLon.so} toi /></p>}
+                        {/* Voucher đã dùng nằm cùng thẻ (không trộn vào doanh thu, chỉ đặt cạnh để xem một chỗ) */}
                         <div className="mt-3 flex items-center gap-2 border-t border-white/10 pt-3 text-sm">
                             <span className="text-white/60">Voucher</span>
-                            <span className="ml-auto font-bold">{formatCurrency(voucherStats.today)}</span>
-                            <span className="text-xs text-white/50">· {voucherStats.todayCount} lượt</span>
+                            <span className="ml-auto font-bold">{chuaTai ? '…' : formatCurrency(theLon.voucher.voucher)}</span>
+                            {!chuaTai && <span className="text-xs text-white/60">· {theLon.voucher.soVoucher} lượt</span>}
                         </div>
                     </div>
                 </div>
                 <div className="divide-y divide-gray-100 rounded-3xl border border-gray-100 bg-white px-4 shadow-sm md:px-5">
-                    {[
-                        { label: 'Tuần này', value: periodStats.week, icon: <TrendingUp size={15} />, mau: 'bg-blue-50 text-blue-600' },
-                        { label: 'Tháng này', value: periodStats.month, icon: <TrendingUp size={15} />, mau: 'bg-purple-50 text-purple-600' },
-                        { label: 'Tổng thu', value: realTotalRevenue, icon: <DollarSign size={15} />, mau: 'bg-amber-50 text-amber-600' },
-                        { label: 'Voucher', note: `${voucherStats.count} lượt`, value: voucherStats.total, icon: <Hash size={15} />, mau: 'bg-orange-50 text-orange-600', phu: true },
-                        ...(tienThuaStats.total > 0 ? [{ label: 'Khách trả thừa', note: `${tienThuaStats.count} lượt, ngoài doanh thu`, value: tienThuaStats.total, icon: <Banknote size={15} />, mau: 'bg-rose-50 text-rose-600', phu: true }] : []),
-                    ].map((item) => (
+                    {dongSo.map((item) => (
                         <div key={item.label} className="flex items-center gap-3 py-3">
                             <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${item.mau}`}>{item.icon}</span>
                             <div className="min-w-0 flex-1">
                                 <p className="text-sm font-semibold text-gray-600">{item.label}</p>
-                                {item.note && <p className="truncate text-[11px] text-gray-400">{item.note}</p>}
+                                {item.note && <p className="text-[11px] leading-tight text-gray-500">{item.note}</p>}
                             </div>
-                            <p className={`shrink-0 text-right font-black ${item.phu ? 'text-sm text-gray-500' : 'text-base text-[#1a1a2e] md:text-lg'}`}>{formatCurrency(item.value)}</p>
+                            <p className={`shrink-0 text-right font-black ${item.phu ? 'text-sm text-gray-500' : 'text-base text-[#1a1a2e] md:text-lg'}`}>{item.value}</p>
                         </div>
                     ))}
                 </div>
@@ -829,7 +865,7 @@ const RevenueDashboard = () => {
                                             <text x={cx} y={cy - 2} textAnchor="middle" fontSize="20" fontWeight="800" fill="#1a1a2e">{totalCount}</text>
                                             <text x={cx} y={cy + 15} textAnchor="middle" fontSize="10" fill="#9ca3af">lượt chụp</text>
                                         </svg>
-                                        <div className="grid min-w-0 flex-1 grid-cols-1 gap-x-5 gap-y-2 xl:grid-cols-2">
+                                        <div className={`grid min-w-0 flex-1 grid-cols-1 gap-x-5 gap-y-2 ${slices.length > 5 ? 'xl:grid-cols-2' : ''}`}>
                                             {slices.map((s) => (
                                                 <div key={s.b.device_id} className="flex items-center gap-2 text-sm">
                                                     <span className="h-3 w-3 shrink-0 rounded-sm" style={{ background: s.color }} />
@@ -847,16 +883,25 @@ const RevenueDashboard = () => {
             })()}
 
 
+            {kyXem.ds.length > 0 && (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-5">
+                    <GioDongKhach ds={kyXem.ds} tu={kyXem.tu} den={kyXem.den} chuKy={kyXem.chu} />
+                    <BoCucKhachChon ds={kyXem.ds} chuKy={kyXem.chu} />
+                </div>
+            )}
+
             <div className="space-y-4 md:space-y-6">
                 {/* Doanh thu theo booth — full chiều rộng */}
                 <div>
                     <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
                         <div className="flex items-baseline gap-2 px-4 pt-4 sm:px-6 sm:pt-5">
                             <h3 className="text-base font-black text-[#1a1a2e]">Doanh thu theo booth</h3>
-                            <span className="text-xs font-semibold text-gray-400">{revenueByBooth.length}</span>
+                            <span className="text-xs font-semibold text-gray-400">{tongHet ? revenueByBooth.length : ''}</span>
                         </div>
 
-                        {revenueByBooth.length > 0 ? (
+                        {!tongHet ? (
+                            <div className="flex justify-center p-8">{choTong()}</div>
+                        ) : revenueByBooth.length > 0 ? (
                             <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-2 xl:grid-cols-3 md:gap-4 sm:p-6 sm:pt-4">
                                 {revenueByBooth.map((b) => (
                                     <div key={b.device_id} className="rounded-2xl border border-gray-100 bg-[#FFFDF2] p-3.5">
@@ -962,11 +1007,19 @@ const RevenueDashboard = () => {
                         <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-gray-100 flex items-center justify-between">
                             <div className="flex items-baseline gap-2">
                                 <h3 className="text-base font-black text-[#1a1a2e]">Giao dịch</h3>
-                                <span className="text-xs font-semibold text-gray-400">{stats.transactions?.length || 0}</span>
+                                <span className="text-xs font-semibold text-gray-500">
+                                    {(stats.transactions?.length || 0).toLocaleString('vi-VN')}{!dangLoc && stats.tuNgay ? `, từ ${ngayThang(Date.parse(stats.tuNgay))}` : ''}
+                                </span>
                             </div>
                             <div className="flex items-center gap-2">
-                                <button className="hidden md:block p-3 bg-white border border-gray-100 rounded-2xl text-gray-400 hover:text-[#e63946]">
-                                    <Download size={20} />
+                                <button
+                                    type="button"
+                                    onClick={xuatExcel}
+                                    disabled={dangXuat || !stats.transactions?.length}
+                                    title="Xuất các giao dịch đang xem ra Excel"
+                                    className="flex h-10 items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 text-sm font-bold text-gray-600 transition-all hover:text-[#e63946] active:scale-95 disabled:opacity-40 md:h-11"
+                                >
+                                    {dangXuat ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} Excel
                                 </button>
 
                                 <button
@@ -1104,6 +1157,17 @@ const RevenueDashboard = () => {
                                     className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-5 py-2.5 text-sm font-bold text-gray-600 transition-colors hover:bg-gray-200"
                                 >
                                     Tải thêm · đang hiện {visibleCount}/{stats.transactions.length}
+                                </button>
+                            </div>
+                        )}
+                        {phanCu?.gd > 0 && visibleCount >= (stats.transactions?.length || 0) && (
+                            <div className="flex items-center justify-center border-t border-gray-100 py-5">
+                                <button
+                                    type="button"
+                                    onClick={xemThangCu}
+                                    className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-5 py-2.5 text-sm font-bold text-gray-600 transition-colors hover:bg-gray-200"
+                                >
+                                    Xem tháng {thangCu.getUTCMonth() + 1}/{thangCu.getUTCFullYear()}
                                 </button>
                             </div>
                         )}

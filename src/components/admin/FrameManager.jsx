@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Upload, Trash2, Plus, Filter, Settings, CheckSquare, Square, Wand2 as WandIcon, Loader2, BarChart2, Award, TrendingUp, Images, Download, Camera, IdCard, Smile, ArrowUpDown, GripVertical } from 'lucide-react';
+import { Upload, Trash2, Plus, Filter, Settings, CheckSquare, Square, Wand2 as WandIcon, Loader2, BarChart2, Award, TrendingUp, Images, Download, Camera, IdCard, Smile, ArrowUpDown, GripVertical, Eye } from 'lucide-react';
 import { LAYOUTS } from '../../data/layouts';
 import FrameConfigEditor from './FrameConfigEditor';
 import { detectFrameSlots } from '../../utils/frameDetection';
 import { makeThumbnailBlob } from '../../utils/imageThumb';
 import ConfirmDialog from './ConfirmDialog';
 import IconManager from './IconManager';
+import HienKhung from './HienKhung';
+import { nhanKhung, trangThaiKhung } from '../../../lib/khungHien';
 
 import { FRAME_API_URL } from '../../config/api';
 import { authHeader } from '../../utils/auth';
@@ -57,6 +59,9 @@ async function tuDoO(layout, name, file) {
     }
 }
 
+// Dải chữ dưới ảnh khung có đặt ẩn / hẹn ngày.
+const MAU_NHAN = { hien: 'bg-emerald-600', cho: 'bg-[#2370cd]', an: 'bg-gray-500', het: 'bg-gray-500' };
+
 const FrameManager = () => {
     const [frames, setFrames] = useState([]);
     const [framesLoading, setFramesLoading] = useState(true);
@@ -65,6 +70,8 @@ const FrameManager = () => {
     const [framesByLayout, setFramesByLayout] = useState({});
     const [uploading, setUploading] = useState(false);
     const [selectedLayout, setSelectedLayout] = useState(LAYOUTS[0].id);
+    const dangMoRef = useRef(LAYOUTS[0].id); // bố cục đang mở; trả lời của bố cục khác về muộn không được đè lên
+    const [taiLoi, setTaiLoi] = useState(false);
     const [editingFrame, setEditingFrame] = useState(null);
 
     const [selectedFrames, setSelectedFrames] = useState(new Set());
@@ -83,8 +90,8 @@ const FrameManager = () => {
     }, [notification.show, notification.message, notification.type]);
     const [activeTab, setActiveTab] = useState('photobooth'); // 'photobooth' | 'idphoto' | 'icons' ('upload' đã ẩn nút)
     const [isDraggingOver, setIsDraggingOver] = useState(false);
-    const [topFrames, setTopFrames] = useState([]);
-    const [topFramesLoading, setTopFramesLoading] = useState(true);
+    const [luot, setLuot] = useState(null); // { 'bố cục/tên khung': số lượt khách chọn 30 ngày qua }
+    const [moHien, setMoHien] = useState(false); // hộp Hiện / ẩn cho các khung đang chọn
     const [backfill, setBackfill] = useState({ running: false, done: 0, total: 0 });
 
     // Sắp xếp thứ tự hiển thị khung (booth hiện khung theo đúng thứ tự này, khung đầu là mặc định).
@@ -169,6 +176,10 @@ const FrameManager = () => {
         : activeTab === 'idphoto' ? l.idPhoto
             : !l.isMobileOnly && !l.idPhoto));
     const isIdTab = activeTab === 'idphoto';
+    const soHien = frames.filter((f) => f.dang_hien !== false).length;
+    // Ảnh thẻ không lưu khung đã chọn theo lượt -> không có số để hiện.
+    const luotCua = (f) => luot?.[`${f.layout}/${f.name}`] || 0;
+    const top = isIdTab || framesLoading ? [] : frames.filter((f) => luotCua(f) > 0).sort((a, b) => luotCua(b) - luotCua(a)).slice(0, 5);
     const selectedLayoutDef = LAYOUTS.find(l => l.id === selectedLayout);
     const taiToMau = () => {
         const a = document.createElement('a');
@@ -189,46 +200,44 @@ const FrameManager = () => {
     useEffect(() => {
         setSelectedFrames(new Set()); // Reset selection on layout change
         setSapXep(false);
+        dangMoRef.current = selectedLayout;
         const cached = framesByLayout[selectedLayout];
         if (cached) {
             // Đã xem layout này -> hiện lại NGAY từ cache, KHÔNG gọi lại API (tiết kiệm request).
             // Dữ liệu vẫn đúng trong phiên vì mỗi lần upload/xoá/backfill đều cập nhật cache.
             setFrames(cached);
+            setTaiLoi(false);
             setFramesLoading(false);
         } else {
+            setFrames([]);
             fetchFrames();                 // lần đầu vào layout này -> tải + spinner
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedLayout]);
 
     useEffect(() => {
-        const fetchTopFrames = async () => {
-            try {
-                const res = await axios.get(frameApiPath('/api/stats/top-frames'), { params: { limit: 5 } });
-                setTopFrames(Array.isArray(res.data) ? res.data : []);
-            } catch (err) {
-                console.error('Failed to fetch top frames', err);
-            } finally {
-                setTopFramesLoading(false);
-            }
-        };
-        fetchTopFrames();
+        axios.get(frameApiPath('/api/frames'), { params: { resource: 'luot', ngay: 30 }, headers: authHeader() })
+            .then((res) => setLuot(res.data?.luot || {}))
+            .catch((err) => console.error('Failed to fetch frame counts', err));
     }, []);
 
     const fetchFrames = async ({ showLoading = true } = {}) => {
-        if (showLoading) setFramesLoading(true);
+        const layout = selectedLayout;
+        const conMo = () => dangMoRef.current === layout;
+        if (showLoading) { setFramesLoading(true); setTaiLoi(false); }
         try {
             const res = await axios.get(frameApiPath('/api/frames'), {
                 // tat_ca: cả khung chưa có ô ảnh (booth không nhận các khung đó).
-                params: { layout: selectedLayout, tat_ca: 1 }
+                params: { layout, tat_ca: 1 }
             });
             const list = Array.isArray(res.data) ? res.data : [];
-            setFrames(list);
-            setFramesByLayout((prev) => ({ ...prev, [selectedLayout]: list })); // cập nhật cache layout này
+            setFramesByLayout((prev) => ({ ...prev, [layout]: list })); // cập nhật cache layout này
+            if (conMo()) { setFrames(list); setTaiLoi(false); }
         } catch (error) {
             console.error("Error fetching frames:", error);
+            if (showLoading && conMo()) setTaiLoi(true);
         } finally {
-            if (showLoading) setFramesLoading(false);
+            if (showLoading && conMo()) setFramesLoading(false);
         }
     };
 
@@ -479,6 +488,15 @@ const FrameManager = () => {
         }
     };
 
+    const luuHien = async (moi) => {
+        const names = frames.filter((f) => selectedFrames.has(f.id)).map((f) => f.name);
+        await axios.post(frameApiPath('/api/frames'), { names, ...moi }, { params: { layout: selectedLayout, resource: 'hien' }, headers: authHeader() });
+        setMoHien(false);
+        setSelectedFrames(new Set());
+        setNotification({ show: true, message: 'Đã lưu.', type: 'success' });
+        fetchFrames({ showLoading: false });
+    };
+
     const handleBulkDelete = async () => {
         setIsProcessing(true);
         let successCount = 0;
@@ -534,28 +552,6 @@ const FrameManager = () => {
 
             <h1 className="mb-4 text-2xl md:text-3xl font-bold text-[#1a1a2e] tracking-tight">Khung hình</h1>
 
-            {/* Top frame: một hàng cuộn ngang (điện thoại không bị xuống nhiều dòng) */}
-            {activeTab !== 'icons' && (topFramesLoading || topFrames.length > 0) && (
-                <div className="mb-4 flex items-center gap-2 overflow-x-auto rounded-2xl border border-gray-100 bg-white px-3 py-2.5 shadow-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                    <div className="flex shrink-0 items-center gap-1.5 pr-1 text-xs font-bold text-amber-500">
-                        <Award size={14} />
-                        <span>Top</span>
-                    </div>
-                    {topFramesLoading ? (
-                        <Loader2 size={16} className="animate-spin text-gray-300" />
-                    ) : topFrames.map((frame, idx) => (
-                        <div key={frame.frame_url} className="flex shrink-0 items-center gap-1.5 rounded-xl border border-gray-100 bg-gray-50 py-1 pl-1 pr-2">
-                            <div className="relative h-8 w-8 shrink-0 overflow-hidden rounded-lg border border-gray-100 bg-white">
-                                <img src={frame.frame_url} alt={frame.frame_name} loading="lazy" decoding="async" className="h-full w-full object-contain" />
-                                <span className="absolute left-0 top-0 rounded-br-md bg-[#1a1a2e] px-1 text-[9px] font-bold leading-[14px] text-white">{idx + 1}</span>
-                            </div>
-                            <span className="max-w-[90px] truncate text-xs font-semibold text-[#1a1a2e]" title={frame.frame_name}>{frame.frame_name}</span>
-                            <span className="shrink-0 text-[11px] font-black text-[#e63946]">{frame.count}×</span>
-                        </div>
-                    ))}
-                </div>
-            )}
-
             <nav className="mb-4 grid grid-cols-3 gap-1 rounded-2xl bg-gray-100 p-1 sm:inline-grid sm:min-w-[420px]">
                 {[
                     ['photobooth', 'Photobooth', Camera, () => setSelectedLayout(LAYOUTS.find(l => !l.isMobileOnly && !l.idPhoto)?.id || LAYOUTS[0].id)],
@@ -600,11 +596,33 @@ const FrameManager = () => {
                 </div>
             </div>}
 
+            {/* Khung được chọn nhiều nhất của bố cục đang xem: một hàng cuộn ngang */}
+            {top.length > 1 && (
+                <div className="mb-4 flex items-center gap-2 overflow-x-auto rounded-2xl border border-gray-100 bg-white px-3 py-2.5 shadow-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <div className="flex shrink-0 items-center gap-1.5 pr-1 text-xs font-bold text-amber-600">
+                        <Award size={14} />
+                        <span>Top 30 ngày</span>
+                    </div>
+                    {top.map((frame, idx) => (
+                        <div key={frame.id} className="flex shrink-0 items-center gap-1.5 rounded-xl border border-gray-100 bg-gray-50 py-1 pl-1 pr-2">
+                            <div className="relative h-8 w-8 shrink-0 overflow-hidden rounded-lg border border-gray-100 bg-white">
+                                <img src={frame.thumb_url || frame.url} alt="" loading="lazy" decoding="async" className="h-full w-full object-contain" />
+                                <span className="absolute left-0 top-0 rounded-br-md bg-[#1a1a2e] px-1 text-[9px] font-bold leading-[14px] text-white">{idx + 1}</span>
+                            </div>
+                            <span className="max-w-[90px] truncate text-xs font-semibold text-[#1a1a2e]" title={frame.name}>{frame.name}</span>
+                            <span className="shrink-0 text-xs font-bold text-[#e63946]">{luotCua(frame)} lượt</span>
+                        </div>
+                    ))}
+                </div>
+            )}
+
             {/* Thanh công cụ: tên bố cục + số khung | chọn tất cả | (tải mẫu) | tải lên */}
             <div className="mb-4 flex items-center gap-2">
                 <h2 className="min-w-0 flex-1 truncate text-base font-bold text-[#1a1a2e]">
                     {isIdTab ? 'Khung ảnh thẻ' : selectedLayoutDef?.name}
-                    <span className="ml-1.5 text-xs font-semibold text-gray-400">{framesLoading ? '…' : frames.length}</span>
+                    <span className={`ml-1.5 text-xs font-semibold ${!framesLoading && frames.length > 0 && soHien === 0 && !isIdTab ? 'text-red-600' : 'text-gray-400'}`}>
+                        {framesLoading ? '…' : taiLoi ? '' : soHien === frames.length ? frames.length : `${soHien}/${frames.length} đang hiện`}
+                    </span>
                 </h2>
                 {sapXep ? (
                     <>
@@ -696,6 +714,15 @@ const FrameManager = () => {
                         </button>
 
                         <button
+                            onClick={() => setMoHien(true)}
+                            disabled={isProcessing}
+                            className="flex-1 md:flex-none flex items-center justify-center gap-1.5 text-[#1a1a2e] hover:bg-gray-100 px-3 py-2.5 md:py-1.5 rounded-xl md:rounded-lg font-bold border border-gray-200 md:border-transparent transition-colors text-xs md:text-sm"
+                        >
+                            <Eye size={16} />
+                            <span className="whitespace-nowrap">Hiện / ẩn</span>
+                        </button>
+
+                        <button
                             className="flex-1 md:flex-none flex items-center justify-center gap-1.5 text-red-500 hover:bg-red-50 px-3 py-2.5 md:py-1.5 rounded-xl md:rounded-lg font-bold border border-red-100 md:border-transparent transition-colors text-xs md:text-sm"
                             onClick={() => {
                                 setConfirmModal({
@@ -768,6 +795,9 @@ const FrameManager = () => {
                         <div ref={luoiRef} className={`grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-3 mb-20 animate-fadeIn ${sapXep ? 'select-none' : ''}`}>
                             {frames.map((frame) => {
                                 const isSelected = selectedFrames.has(frame.id);
+                                const chuaCoO = frame.has_config === false && !isIdTab;
+                                const tinhTrang = trangThaiKhung(frame);
+                                const nhan = nhanKhung(frame);
                                 return (
                                     <div
                                         key={frame.id}
@@ -862,17 +892,24 @@ const FrameManager = () => {
                                                 alt={frame.name}
                                                 loading="lazy"
                                                 decoding="async"
-                                                className="relative z-10 w-full h-full object-contain p-1"
+                                                className={`relative z-10 w-full h-full object-contain p-1 ${chuaCoO || frame.dang_hien !== false ? '' : 'opacity-35'}`}
                                             />
-                                            {frame.has_config === false && !isIdTab && (
+                                            {chuaCoO ? (
                                                 <span className="absolute inset-x-0 bottom-0 z-20 bg-amber-500 py-1 text-center text-[11px] font-bold text-white">Chưa có ô · khách chưa thấy</span>
+                                            ) : nhan && (
+                                                <span className={`absolute inset-x-0 bottom-0 z-20 truncate px-1 py-1 text-center text-[11px] font-bold text-white ${MAU_NHAN[tinhTrang]}`}>
+                                                    {nhan}{tinhTrang === 'het' && frame.dang_hien ? ', vẫn hiện' : ''}
+                                                </span>
                                             )}
 
                                         </div>
 
                                         {/* Chân thẻ: tên + nút cấu hình lưới / xoá (luôn hiện, không phủ lên ảnh khung) */}
                                         <div className="flex items-center border-t border-gray-100 py-1 pl-2 pr-0.5 sm:pl-3 sm:pr-1">
-                                            <p className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[#1a1a2e] sm:text-xs" title={frame.name}>{frame.name}</p>
+                                            <div className="min-w-0 flex-1">
+                                                <p className="truncate text-[11px] font-semibold text-[#1a1a2e] sm:text-xs" title={frame.name}>{frame.name}</p>
+                                                {luot && !isIdTab && <p className="text-[10px] leading-tight text-gray-500">{luotCua(frame)} lượt</p>}
+                                            </div>
                                             {sapXep ? (
                                                 <span className="grid h-8 w-7 shrink-0 place-items-center text-gray-400"><GripVertical size={16} /></span>
                                             ) : (<>
@@ -896,6 +933,11 @@ const FrameManager = () => {
                                 );
                             })}
                         </div>
+                    ) : taiLoi ? (
+                        <div className="flex flex-col items-center gap-3 rounded-2xl border border-gray-100 bg-white p-10 text-sm font-semibold text-gray-500">
+                            Chưa tải được khung
+                            <button type="button" onClick={() => fetchFrames()} className="rounded-xl bg-[#1a1a2e] px-5 py-2.5 font-bold text-white transition-transform active:scale-95">Tải lại</button>
+                        </div>
                     ) : (
                         <label className="flex cursor-pointer flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-gray-200 bg-white p-10 text-center text-sm font-semibold text-gray-400 transition-colors hover:border-[#e63946]/40 hover:text-[#e63946]">
                             <Upload size={28} />
@@ -915,6 +957,16 @@ const FrameManager = () => {
                         />
                     )
                 }
+
+                {moHien && (
+                    <HienKhung
+                        khung={frames.filter((f) => selectedFrames.has(f.id))}
+                        tatCa={frames}
+                        laAnhThe={isIdTab}
+                        luu={luuHien}
+                        dong={() => setMoHien(false)}
+                    />
+                )}
 
                 {/* Confirm Dialog */}
                 <ConfirmDialog
