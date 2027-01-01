@@ -75,6 +75,13 @@ export function gioDong(ds, { tu, den }) {
     return { o, soNgay, tong: tongLuot, max: Math.max(...o.flat()), gioDau: coKhach[0] ?? 0, gioCuoi: coKhach.at(-1) ?? 23 };
 }
 
+const TEN_THU = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+/** "T5, 18h đến 19h: 2 lượt trong 4 tuần": số lượt thật, không phải trung bình lẻ kiểu "0,5 lượt". */
+export function chuGioDong(g, { thu, gio }) {
+    const n = g.soNgay[thu];
+    return `${TEN_THU[thu]}, ${gio}h đến ${gio + 1}h: ${Math.round(g.o[thu][gio] * n)} lượt${n > 1 ? ` trong ${n} tuần` : ''}`;
+}
+
 /** Bố cục khách chọn, nhiều nhất trước. */
 export function xepBoCuc(ds) {
     const dem = new Map();

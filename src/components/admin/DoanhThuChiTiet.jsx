@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { LAYOUTS } from '../../data/layouts';
 import { iconBoCuc } from '../../utils/iconBoCuc';
-import { gioDong, xepBoCuc } from '../../utils/kyDoanhThu';
+import { chuGioDong, gioDong, xepBoCuc } from '../../utils/kyDoanhThu';
 
 // Phần chi tiết của trang Doanh thu: so với kỳ trước, giờ đông khách, bố cục khách chọn.
 
@@ -29,8 +29,6 @@ const THU = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [
 const THANG_MAU = ['#cce3fd', '#9dc8f7', '#519ced', '#2370cd', '#0f4a96']; // một màu, nhạt -> đậm
 const O_TRONG = '#f1f2f4';
 const mauO = (v, max) => (v > 0 ? THANG_MAU[Math.min(4, Math.ceil((v / max) * 5) - 1)] : O_TRONG);
-const tenO = ({ thu, gio }) => `${THU.find(([n]) => n === thu)[1]}, ${gio}h đến ${gio + 1}h`;
-const soLuot = (v) => `${v.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} lượt`;
 
 export const GioDongKhach = ({ ds, tu, den, chuKy }) => {
     const g = useMemo(() => gioDong(ds, { tu, den }), [ds, tu, den]);
@@ -44,11 +42,11 @@ export const GioDongKhach = ({ ds, tu, den, chuKy }) => {
         <div className={KHUNG}>
             <TieuDe ten="Giờ đông khách" phai={chuKy} />
             <p className="mb-2 text-xs font-semibold text-[#1a1a2e]">
-                {dangXem ? `${tenO(dangXem)}: ${soLuot(g.o[dangXem.thu][dangXem.gio])}` : `Đông nhất ${tenO(dongNhat)}: ${soLuot(g.max)}`}
+                {dangXem ? chuGioDong(g, dangXem) : `Đông nhất ${chuGioDong(g, dongNhat)}`}
             </p>
             <div
                 role="img"
-                aria-label={`Lượt chụp trung bình theo thứ và giờ. Đông nhất ${tenO(dongNhat)}, ${soLuot(g.max)}.`}
+                aria-label={`Lượt chụp theo thứ và giờ. Đông nhất ${chuGioDong(g, dongNhat)}.`}
                 className="grid gap-[2px]"
                 style={{ gridTemplateColumns: `24px repeat(${cot.length}, minmax(0, 1fr))` }}
                 onPointerLeave={() => setDangXem(null)}
@@ -99,7 +97,7 @@ export const BoCucKhachChon = ({ ds, chuKy }) => {
                         <span className="grid h-8 w-8 shrink-0 place-items-center">
                             {iconBoCuc[BO_CUC.get(id)?.icon] && <img src={iconBoCuc[BO_CUC.get(id).icon]} alt="" className="max-h-8 max-w-8 object-contain" />}
                         </span>
-                        <span className="w-[52px] shrink-0 truncate text-xs font-bold text-[#1a1a2e]">{id ? tenBoCuc(id) : `${con.length} khác`}</span>
+                        <span className="w-[76px] shrink-0 truncate text-xs font-bold text-[#1a1a2e]">{id ? tenBoCuc(id) : `${con.length} khác`}</span>
                         <span className="min-w-0 flex-1"><i className="block h-3.5 bg-[#2370cd]" style={{ width: `${Math.max(1, (luot / max) * 100)}%` }} /></span>
                         <span className="w-[78px] shrink-0 whitespace-nowrap text-right text-xs font-bold tabular-nums text-[#1a1a2e]">{luot} <span className="font-semibold text-gray-500">{Math.round(tiLe * 100)}%</span></span>
                     </li>

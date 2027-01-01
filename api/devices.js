@@ -380,10 +380,11 @@ export default async function handler(req, res) {
             return json(res, 405, { error: 'Method not allowed' });
         }
 
-        // Bộ hẹn giờ của Vercel (vercel.json > schedules) gọi, cho lúc mọi booth cùng im. Vercel tự gửi kèm CRON_SECRET.
+        // Bộ hẹn giờ của Vercel (vercel.json > schedules) gọi, cho lúc mọi booth cùng im. Có CRON_SECRET thì phải khớp (Vercel tự gửi
+        // kèm); chưa đặt thì vẫn chạy: việc này không xoá, không trả dữ liệu gì, và nhịp tim không đăng nhập của booth cũng kích đúng nó.
         if (String(req.query?.resource || '') === 'kiem-canh-bao') {
             const khoa = process.env.CRON_SECRET;
-            if (!khoa || req.headers.authorization !== `Bearer ${khoa}`) return json(res, 401, { error: 'Unauthorized' });
+            if (khoa && req.headers.authorization !== `Bearer ${khoa}`) return json(res, 401, { error: 'Unauthorized' });
             await kiemCanhBao(supabase, { theoLich: true });
             return json(res, 200, { ok: true });
         }

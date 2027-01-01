@@ -3,7 +3,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { bang, lamMoi, goi } from './gia/supabase.mjs';
 import { chiaTien, tongHop, gopTong } from '../lib/tongDoanhThu.js';
-import { mocVN, soSanhKy, kyTruoc, gioDong, xepBoCuc, dongExcel, tomTatConDung, chuKhoangNgay } from '../src/utils/kyDoanhThu.js';
+import { mocVN, soSanhKy, kyTruoc, gioDong, xepBoCuc, dongExcel, tomTatConDung, chuKhoangNgay, chuGioDong } from '../src/utils/kyDoanhThu.js';
 import * as XLSX from 'xlsx';
 import { taoSoExcel } from '../src/utils/soExcel.js';
 
@@ -168,6 +168,10 @@ test('giờ đông khách: trung bình mỗi thứ, không tính in thêm / chuy
     assert.equal(g.o[1][14], 1.5); assert.equal(g.o[5][20], 2); assert.equal(g.o[2][14], 0);
     assert.equal(g.max, 2);
     assert.equal(gioDong([], { tu, den }).tong, 0);
+    // Quán vắng thì trung bình ra số lẻ ("0,5 lượt") khó hiểu -> chữ ghi số lượt thật và bao nhiêu tuần.
+    assert.equal(chuGioDong(g, { thu: 1, gio: 14 }), 'T2, 14h đến 15h: 3 lượt trong 2 tuần');
+    assert.equal(chuGioDong(g, { thu: 5, gio: 20 }), 'T6, 20h đến 21h: 2 lượt');
+    assert.equal(chuGioDong(g, { thu: 0, gio: 9 }).startsWith('CN, 9h đến 10h: 0 lượt'), true);
 });
 
 test('bố cục: đếm lượt, không tính in thêm, giao dịch không rõ bố cục thì bỏ', () => {

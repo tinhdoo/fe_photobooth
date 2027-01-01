@@ -17,7 +17,7 @@ create table if not exists public.loyalty_cards (
 alter table public.loyalty_cards enable row level security;
 
 -- Nhật ký mọi thay đổi dấu (để tra soát khi khách khiếu nại).
--- kind: 'cong' (lượt chụp) | 'doi' (dùng voucher) | 'het_han' | 'nv_sua' (nhân viên nhập từ thẻ giấy) | 'nv_pin' (nhân viên xoá PIN)
+-- kind: 'cong' (lượt chụp) | 'doi' (dùng voucher) | 'het_han' | 'nv_sua' (nhân viên nhập từ thẻ giấy) | 'nv_pin' (nhân viên xoá PIN) | 'nv_dat_pin' (khách đặt PIN tại quầy)
 create table if not exists public.loyalty_log (
     id           bigint generated always as identity primary key,
     phone        text not null,

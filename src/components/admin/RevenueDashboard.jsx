@@ -61,6 +61,7 @@ const RevenueDashboard = () => {
     const locRef = useRef({ dateRange: KHONG_LOC, paymentMethod: '' }); // bộ lọc đã bấm Áp dụng (khác ô đang gõ dở)
     const lanTaiRef = useRef(0); // chỉ nhận kết quả của lần tải mới nhất
     const [dangXuat, setDangXuat] = useState(false);
+    const [moThem, setMoThem] = useState(false); // giờ đông khách + bố cục: không cần xem hằng ngày -> đóng sẵn
     const dauTrangRef = useRef(null);
     // Thời điểm của số liệu đang hiện (bản nhớ hoặc vừa tải) -> ghi "Cập nhật lúc ..." cho admin biết.
     const [capNhatLuc, setCapNhatLuc] = useState(() => docCache()?.at || null);
@@ -883,13 +884,6 @@ const RevenueDashboard = () => {
             })()}
 
 
-            {kyXem.ds.length > 0 && (
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-5">
-                    <GioDongKhach ds={kyXem.ds} tu={kyXem.tu} den={kyXem.den} chuKy={kyXem.chu} />
-                    <BoCucKhachChon ds={kyXem.ds} chuKy={kyXem.chu} />
-                </div>
-            )}
-
             <div className="space-y-4 md:space-y-6">
                 {/* Doanh thu theo booth — full chiều rộng */}
                 <div>
@@ -1000,6 +994,26 @@ const RevenueDashboard = () => {
                         )}
                     </div>
                 </div>
+
+                {kyXem.ds.length > 0 && (
+                    <div className="space-y-4">
+                        <button
+                            type="button"
+                            aria-expanded={moThem}
+                            onClick={() => setMoThem(!moThem)}
+                            className="flex w-full items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white px-4 py-3.5 text-left text-sm font-bold text-[#1a1a2e] shadow-sm sm:px-6 md:rounded-3xl"
+                        >
+                            Giờ đông khách và bố cục khách chọn
+                            <ChevronDown size={18} className={`shrink-0 text-gray-400 transition-transform ${moThem ? 'rotate-180' : ''}`} />
+                        </button>
+                        {moThem && (
+                            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-5">
+                                <GioDongKhach ds={kyXem.ds} tu={kyXem.tu} den={kyXem.den} chuKy={kyXem.chu} />
+                                <BoCucKhachChon ds={kyXem.ds} chuKy={kyXem.chu} />
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 {/* Transactions Section — full chiều rộng */}
                 <div>

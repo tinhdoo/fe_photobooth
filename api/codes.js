@@ -5,9 +5,11 @@ import {
 import { clientIp, docLuot, giayKhoa, chotLuot, cleanupRateLimits } from '../lib/rateLimit.js';
 import { randomInt } from 'node:crypto';
 import { docHet } from '../lib/docHet.js';
-import { congDau, doiDiem, truDauKhiDungMa, nvXem, nvSuaDau, nvXoaPin, adminTongQuan } from '../lib/tichDiem.js';
+import { congDau, doiDiem, truDauKhiDungMa, nvXem, nvSuaDau, nvPin, adminTongQuan } from '../lib/tichDiem.js';
 
-const PAYMENT_CODE_RETENTION_DAYS = 15;
+// Trang Mã thanh toán, tên nhân viên lấy mã ở trang Doanh thu và file Excel đều đọc mã cũ -> giữ 1 năm. (Tới 01/2027 là 15 ngày,
+// nhưng chưa từng chạy vì Vercel chưa có CRON_SECRET; để nguyên thì đặt khoá đó là mất lịch sử mã.)
+const PAYMENT_CODE_RETENTION_DAYS = 365;
 
 function randomPaymentCode() {
     const alphabet = '0123456789';
@@ -732,7 +734,7 @@ export default async function handler(req, res) {
                 if (action === 'td-tong' && claims.r !== 'admin') return json(res, 403, { error: 'Chỉ admin.' });
                 const kq = action === 'td-nv-xem' ? await nvXem(supabase, req.body?.phone)
                     : action === 'td-nv-sua' ? await nvSuaDau(supabase, req.body, claims.u)
-                        : action === 'td-nv-pin' ? await nvXoaPin(supabase, req.body, claims.u)
+                        : action === 'td-nv-pin' ? await nvPin(supabase, req.body, claims.u)
                             : await adminTongQuan(supabase);
                 return json(res, kq.status, kq.body);
             }

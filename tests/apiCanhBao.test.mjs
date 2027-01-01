@@ -148,6 +148,21 @@ test('đường kiểm theo lịch: chỉ bộ hẹn giờ của Vercel gọi đ
     assert.deepEqual(tele.gui[0].text.split('\n').map((x) => x.slice(3, 23)), ['Phòng 1 mất kết nối ', 'Phòng 2 mất kết nối ', 'Phòng 3 mất kết nối ']);
 });
 
+test('chưa đặt CRON_SECRET trên Vercel: lịch vẫn canh được lúc cả quán mất mạng, không trả dữ liệu gì', async () => {
+    // Đặt CRON_SECRET thì lịch dọn mã thanh toán cũng bật theo -> không bắt chủ quán phải đặt chỉ để nhận cảnh báo.
+    const khoa = process.env.CRON_SECRET;
+    delete process.env.CRON_SECRET;
+    try {
+        dung();
+        bang.devices.forEach((m) => { m.last_active = truoc(18); });
+        bang.photo_sessions = ['P1', 'P2', 'P3'].map((id, i) => ({ id: i, uuid: id, created_at: truoc(25), meta_data: { device_id: id } }));
+        bang.app_configs.find((r) => r.key === 'canh_bao_tt').config.kiem_luc = Date.now() - 19 * 60000;
+        for (let i = 0; i < 3; i += 1) assert.deepEqual((await goi(devices, { method: 'GET', query: { resource: 'kiem-canh-bao' } })).body, { ok: true });
+        assert.equal(tele.gui.length, 1);
+        assert.match(tele.gui[0].text, /Phòng 1[^]*Phòng 2[^]*Phòng 3/);
+    } finally { process.env.CRON_SECRET = khoa; }
+});
+
 test('xem và sửa cảnh báo chỉ cho admin; không bao giờ trả token', async () => {
     dung();
     for (const h of [{}, nhanVien]) {

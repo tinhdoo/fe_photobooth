@@ -353,6 +353,22 @@ test('dọn ảnh bị cắt giữa chừng: phần đã xoá được đánh d�
     } finally { globalThis.fetch = that; Date.now = gioThat; }
 });
 
+test('dọn mã thanh toán: phải có khoá, và giữ mã 1 năm vì trang Mã, trang Doanh thu, file Excel còn cần', async () => {
+    const NGAY = 24 * 60;
+    bang.payment_codes = [
+        { id: 1, code: 'DUNG-30', is_used: true, used_at: luc(-30 * NGAY), claimed_by: 'nv' },
+        { id: 2, code: 'DUNG-400', is_used: true, used_at: luc(-400 * NGAY), claimed_by: 'nv' },
+        { id: 3, code: 'HET-30', is_used: false, expires_at: luc(-30 * NGAY) },
+        { id: 4, code: 'HET-400', is_used: false, expires_at: luc(-400 * NGAY) },
+        { id: 5, code: 'KHONG-HAN', is_used: false, expires_at: null },
+    ];
+    const don = (headers) => goi(codes, { method: 'GET', query: { action: 'cleanup' }, headers });
+    for (const h of [{}, { authorization: 'Bearer sai' }]) assert.equal((await don(h)).status, 401);
+    assert.equal(bang.payment_codes.length, 5);
+    assert.equal((await don({ authorization: 'Bearer cron-test' })).status, 200);
+    assert.deepEqual(bang.payment_codes.map((m) => m.code), ['DUNG-30', 'HET-30', 'KHONG-HAN']);
+});
+
 test('dọn ảnh R2: xoá hỏng thì lần sau xoá lại, xong mới đánh dấu hết hạn', async () => {
     const l = (i) => ({ id: i, uuid: `L${i}`, status: 'active', created_at: luc(-60 * 72), expires_at: luc(-60), photos: [{ public_id: `r2:booth/${i}.jpg` }] });
     bang.photo_sessions = [l(1), l(2)];

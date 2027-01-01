@@ -35,6 +35,14 @@ const DoiDiem = ({ gia, mau, onApDung }) => {
         }
     };
 
+    // Hỏi SĐT trước: khách đổi từ thẻ giấy chưa từng đặt PIN thì mời đặt luôn, số chưa có thẻ thì báo ngay, khỏi bắt nhập PIN.
+    const hoiThe = async () => {
+        const d = await goi({});
+        if (!d) return;
+        setThe(d);
+        setBuoc(d.can_pin ? 'dat_pin' : 'pin');
+    };
+
     const kiemPin = async (p) => {
         const d = await goi({ pin: p });
         if (!d) return;
@@ -65,14 +73,14 @@ const DoiDiem = ({ gia, mau, onApDung }) => {
                     <p className="text-lg" style={{ color: mau }}>Nhập số điện thoại đã tích điểm</p>
                     <p className="min-h-[2.5rem] text-4xl font-bold tracking-wider" style={{ color: MAU_THE.vien }}>{hienSdt(sdt) || ' '}</p>
                     {loi && <p className="text-center text-lg font-bold text-red-600">{loi}</p>}
-                    <BanPhim giaTri={sdt} doDai={10} onDoi={(v) => { setLoi(''); setSdt(v); }} mau={mau} />
+                    <BanPhim giaTri={sdt} doDai={10} onDoi={(v) => { if (!dangGui) { setLoi(''); setSdt(v); } }} mau={mau} />
                     <button
                         type="button"
-                        disabled={sdt.length !== 10}
-                        onClick={() => { setLoi(''); setBuoc('pin'); }}
-                        className="rounded-full bg-[#A61018] px-12 py-4 text-xl font-black text-white shadow-lg active:scale-95 disabled:opacity-40"
+                        disabled={sdt.length !== 10 || dangGui}
+                        onClick={hoiThe}
+                        className="flex items-center gap-2 rounded-full bg-[#A61018] px-12 py-4 text-xl font-black text-white shadow-lg active:scale-95 disabled:opacity-40"
                     >
-                        Tiếp tục
+                        {dangGui && <Loader2 className="animate-spin" size={22} />} Tiếp tục
                     </button>
                 </>
             )}

@@ -30,7 +30,7 @@ const DatPin = ({ sdtAn, mau, dangGui, onXong }) => {
                     {buoc === 1 ? 'Đặt mã PIN 4 số' : 'Nhập lại mã PIN'}
                 </h3>
                 <p className="mt-2 text-lg" style={{ color: mau }}>
-                    Dùng khi đổi voucher cho số {sdtAn}. Nhớ kỹ nhé!
+                    Dùng khi đổi voucher cho số <span className="whitespace-nowrap">{sdtAn}</span>. Nhớ kỹ nhé!
                 </p>
             </div>
             <OSo giaTri={buoc === 1 ? pin : pin2} doDai={4} an />
